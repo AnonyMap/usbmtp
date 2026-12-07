@@ -44,7 +44,7 @@ rm -rf "${BASE}"; mkdir -p "${H}/realbin"
 # Everything below must leave the repo untouched (checked at the end).
 STAMP="$(mktemp)"
 cp -r "${REPO}/tests/." "${H}/"
-for b in mkdir rmdir mount umount; do cp "$(command -v $b)" "${H}/realbin/"; done
+for b in mkdir rmdir mount umount find; do cp "$(command -v $b)" "${H}/realbin/"; done
 chmod +x "${H}"/stubs/* "${H}"/*.sh
 
 fresh_plugin() {
@@ -92,6 +92,21 @@ else
 fi
 
 echo "== shell scripts (BusyBox: ${BB})"
+# What arrived during a session: books, not .sdr metadata or hidden files; also
+# with a find that has no -prune (some BusyBox builds), and listed once.
+RCV="M=${PLUG}/usbmtp.koplugin/mtp; D=/mnt/base-us/documents; sh \$M/mtp-start.sh >/dev/null; sleep 1 # (BusyBox find -newer compares whole seconds)
+    mkdir -p \$D/New \$D/Read.sdr \$D/.cache; echo b >\$D/New/Book.epub; echo m >\$D/Read.sdr/metadata.epub.lua; echo h >\$D/.cache/x; echo d >\$D/.dot
+    sh \$M/mtp-stop.sh >/dev/null; echo \"received: \$(tr '\\n' '|' <\$M/received.txt)\""
+NOPRUNE='printf "%s\n" "#!/bin/sh" "for a; do [ \"\$a\" = -prune ] && { echo \"find: unrecognized: -prune\" >&2; exit 1; }; done" "exec $H/realbin/find \"\$@\"" >$F/find-noprune && chmod +x $F/find-noprune && echo "\$H/realbin/mount --bind $F/find-noprune /usr/bin/find" >$F/late.sh'
+fresh_plugin; o="$(ns : sh -c "${RCV}")"
+expect "received books are listed; .sdr folders and hidden files aren't" "$o" "^received: /mnt/us/documents/New/Book.epub|$"
+fresh_plugin; o="$(ns "${NOPRUNE}" sh -c "${RCV}")"
+expect "  same with a find that has no -prune" "$o" "^received: /mnt/us/documents/New/Book.epub|$"
+PARTIAL='printf "%s\n" "#!/bin/sh" "$H/realbin/find \"\$@\"; exit 1" >$F/find-partial && chmod +x $F/find-partial && echo "\$H/realbin/mount --bind $F/find-partial /usr/bin/find" >$F/late.sh'
+fresh_plugin; o="$(ns "${PARTIAL}" sh -c "${RCV}")"
+expect "  and once, when find stops part-way (e.g. an unreadable folder)" "$o" "^received: /mnt/us/documents/New/Book.epub|$"
+fresh_plugin; o="$(ns : sh -c "KMTP_DRIVE=/mnt/base-us/../../dev/mmcblk0 sh ${PLUG}/usbmtp.koplugin/mtp/mtp-start.sh; echo exit=\$?")"
+expect "a drive path with .. is refused (it could share any file or disk)" "$o" "must not contain '..'" "exit=1"
 fresh_plugin; o="$(ns : sh "${H}/scenarios/scripts-cycle.sh")"
 expect "start/stop cycle (configfs)" "$o" "MTP is ON (mode: configfs" "MTP is OFF. Safe to unplug." "^g_mass_storage 1000" "MTP is not active. Nothing to do."
 expect_not "teardown order safe for Linux 4.1 FunctionFS" "$o" "ORDER-VIOLATION"
@@ -229,7 +244,7 @@ if command -v gcc >/dev/null && command -v patch >/dev/null; then
     printf '%s\n' "$o" | grep -E "^FAIL|FAILED|error" | sed 's/^/    /'
     expect "patches apply in build order" "$o" "mtp_op_deleteobject.c:1" "mtp_ops_helpers.c:1" "mtp_op_getpartialobject.c:1"
     expect_not "  (no patch failed)" "$o" "PATCH FAILED"
-    expect "name filter: .lua files, .sdr folders and hidden names are protected; books aren't" "$o" 'PASS protected."Dune.epub". = 0'
+    expect "name and location filters: .lua, .sdr, hidden names and code locations are protected; books, fonts, dictionaries aren't" "$o" 'PASS protected."Dune.epub". = 0' 'PASS protected_path../mnt/base-us/koreader/koreader.sh.. = 1' 'PASS outside the root'
     expect_not "  (every name case right)" "$o" "^FAIL"
 else
     echo "SKIP umtprd patch checks (needs gcc and patch)"

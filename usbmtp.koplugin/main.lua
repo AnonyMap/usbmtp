@@ -587,7 +587,7 @@ function Ctl:dialogText()
         state = _("Waiting for the computer…\nLook for \"Kindle (MTP)\" in your file manager (Mac: use OpenMTP).")
     end
     return _("USB file transfer is on.") .. "\n\n" .. state .. "\n\n" ..
-           _("Hide it to keep reading. It stops by itself when you unplug the cable.\nDon't change the open book or the \"koreader\" folder from the computer.")
+           _("Hide it to keep reading. It stops by itself when you unplug the cable.")
 end
 
 function Ctl:showDialog()
@@ -1218,7 +1218,7 @@ USB drive (any computer, Mac included, no app): a drive called "TO KINDLE" appea
 
 Tap Hide to keep reading during a transfer. It stops by itself when you unplug, when the Kindle sleeps, or when KOReader exits. If the computer replaces or deletes the book you have open, that book is closed safely.
 
-Don't edit the "koreader" folder from the computer.
+Over MTP, the computer can't change KOReader itself, KUAL extensions or other things that run on the Kindle; install those with KOReader closed.
 
 Uses uMTP-Responder (GPLv3) by Viveris Technologies.]]) .. "\n\n" .. _("Version") .. " " .. (Ctl.version or "?"),
                     })

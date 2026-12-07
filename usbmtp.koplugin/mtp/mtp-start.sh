@@ -34,6 +34,7 @@ if [ -z "${DRIVE}" ]; then
     [ -f "${MODDIR}/function/usb_f_fs.ko" ] || die "This Kindle's software lacks the USB module MTP needs (usb_f_fs.ko). The USB drive connection may still work."
 else
     case "${DRIVE}" in
+        */../*|*/..) die "the drive image path must not contain '..': ${DRIVE}" ;;
         /mnt/base-us/*) ;;
         *) die "the drive image must be under /mnt/base-us (not the /mnt/us FUSE view): ${DRIVE}" ;;
     esac
