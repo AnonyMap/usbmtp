@@ -202,8 +202,11 @@ gms_exporting() {
 list_received() {
     [ -f "${KMTP_MARK}" ] || return 0
     [ -d "${BOOKS_DIR}" ] || return 0
-    find "${BOOKS_DIR}" -type f -newer "${KMTP_MARK}" 2>/dev/null |
-        grep -v -e '\.sdr/' -e '/\.' |
+    # Not into books' .sdr folders or hidden ones: a large library has thousands
+    # of files there, none of them new books. (Plain walk if find lacks -prune.)
+    { find "${BOOKS_DIR}" \( -name '*.sdr' -o -name '.*' \) -prune -o -type f -newer "${KMTP_MARK}" -print 2>/dev/null ||
+        find "${BOOKS_DIR}" -type f -newer "${KMTP_MARK}" 2>/dev/null; } |
+        grep -v -e '\.sdr/' -e '/\.' | sort -u |
         sed 's#^/mnt/base-us/#/mnt/us/#' >"${KMTP_RECEIVED}.tmp"
     mv -f "${KMTP_RECEIVED}.tmp" "${KMTP_RECEIVED}"
     _n="$(wc -l <"${KMTP_RECEIVED}" | tr -d ' ')"

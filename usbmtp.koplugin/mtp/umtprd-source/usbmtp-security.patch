@@ -1,16 +1,17 @@
 diff --git a/inc/mtp_sanitize.h b/inc/mtp_sanitize.h
-index 43c4f5f..4f8de2e 100644
+index 43c4f5f..64bb8bc 100644
 --- a/inc/mtp_sanitize.h
 +++ b/inc/mtp_sanitize.h
-@@ -32,5 +32,6 @@
+@@ -32,5 +32,7 @@
   */
   
  int sanitize_name(char *str, int max_len);
 +int usbmtp_protected_name(const char *name);
++int usbmtp_protected_path(const char *root, const char *path);
  
  int check_realpath(char *rootpath, char *pathtocheck);
 diff --git a/src/mtp.c b/src/mtp.c
-index 569b65a..bc752d1 100644
+index 569b65a..af20dcf 100644
 --- a/src/mtp.c
 +++ b/src/mtp.c
 @@ -266,6 +266,13 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
@@ -27,7 +28,23 @@ index 569b65a..bc752d1 100644
  				PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : 0x%x objectformat Size %d, Parent 0x%.8x, type: %x, strlen %d str:%s",objectformat,objectsize,parent_handle,type,string_len,tmp_str);
  
  				entry = get_entry_by_handle_and_storageid(ctx->fs_db, parent_handle,storage_id);
-@@ -361,6 +368,13 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+@@ -290,6 +297,15 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 							snprintf(tmp_path,tmp_path_len,"%s/%s",parent_folder,tmp_str);
+ 							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Creating %s ...",tmp_path);
+ 
++							if( usbmtp_protected_path(mtp_get_storage_root(ctx, entry->storage_id), tmp_path) )
++							{
++								PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : %s is in a protected location !",tmp_path);
++								if(parent_folder)
++									free(parent_folder);
++								free(tmp_path);
++								return MTP_RESPONSE_ACCESS_DENIED;
++							}
++
+ 							ret = -1;
+ 
+ 							if(!set_storage_giduid(ctx, entry->storage_id))
+@@ -361,6 +377,13 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
  					return ret_code;
  				}
  
@@ -41,7 +58,24 @@ index 569b65a..bc752d1 100644
  				PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : 0x%x objectformat Size %d, Parent 0x%.8x, type: %x, strlen %d str:%s",objectformat,objectsize,parent_handle,type,string_len,tmp_str);
  
  				entry = get_entry_by_handle_and_storageid(ctx->fs_db, parent_handle,storage_id);
-@@ -500,6 +514,16 @@ int check_handle_access( mtp_ctx * ctx, fs_entry * entry, uint32_t handle, int w
+@@ -386,6 +409,16 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 							snprintf(tmp_path, tmp_path_len, "%s/%s",parent_folder,tmp_str);
+ 							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Creating %s ...",tmp_path);
+ 
++							// usbmtp patch: before open(O_TRUNC), which would empty an existing file
++							if( usbmtp_protected_path(mtp_get_storage_root(ctx, entry->storage_id), tmp_path) )
++							{
++								PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : %s is in a protected location !",tmp_path);
++								if(parent_folder)
++									free(parent_folder);
++								free(tmp_path);
++								return MTP_RESPONSE_ACCESS_DENIED;
++							}
++
+ 							tmp_file_entry.isdirectory = 0;
+ 							strcpy(tmp_file_entry.filename,tmp_str);
+ 							tmp_file_entry.size = objectsize;
+@@ -500,6 +533,37 @@ int check_handle_access( mtp_ctx * ctx, fs_entry * entry, uint32_t handle, int w
  			return 1;
  		}
  
@@ -53,6 +87,27 @@ index 569b65a..bc752d1 100644
 +				*response = MTP_RESPONSE_OBJECT_WRITE_PROTECTED;
 +
 +			return 1;
++		}
++
++		if( wraccess )
++		{
++			char * root = mtp_get_storage_root(ctx, entry->storage_id);
++			char * path = build_full_path(ctx->fs_db, root, entry);
++			int prot = !path || usbmtp_protected_path(root, path);
++
++			if( prot )
++				PRINT_ERROR("check_handle_access : %s is in a protected location !", path ? path : entry->name);
++
++			if( path )
++				free(path);
++
++			if( prot )
++			{
++				if( response )
++					*response = MTP_RESPONSE_OBJECT_WRITE_PROTECTED;
++
++				return 1;
++			}
 +		}
 +
  		if( (storage_flags & UMTP_STORAGE_READONLY) && wraccess )
@@ -106,7 +161,7 @@ index 65e70c7..6fe5009 100644
  	{
  		actualsize = 0;
 diff --git a/src/mtp_properties.c b/src/mtp_properties.c
-index 98d6df3..1066846 100644
+index 98d6df3..1c8391c 100644
 --- a/src/mtp_properties.c
 +++ b/src/mtp_properties.c
 @@ -540,6 +540,13 @@ static char * getObjectPropFilename(MTP_PACKET_HEADER * mtp_packet_hdr)
@@ -123,8 +178,25 @@ index 98d6df3..1066846 100644
  	return filename;
  }
  
+@@ -594,6 +601,16 @@ int setObjectPropValue(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, uint32_
+ 
+ 				entry->name = old_filename;
+ 
++				// usbmtp patch: the new name must not land in a protected location either
++				if( usbmtp_protected_path(mtp_get_storage_root(ctx, entry->storage_id), path2) )
++				{
++					PRINT_ERROR("setObjectPropValue : %s is in a protected location !", path2);
++					free(path);
++					free(path2);
++					free(new_filename);
++					return MTP_RESPONSE_OBJECT_WRITE_PROTECTED;
++				}
++
+ 				ret = -1;
+ 
+ 				if(!set_storage_giduid(ctx, entry->storage_id))
 diff --git a/src/mtp_sanitize.c b/src/mtp_sanitize.c
-index d41571b..06e806d 100644
+index d41571b..8613a24 100644
 --- a/src/mtp_sanitize.c
 +++ b/src/mtp_sanitize.c
 @@ -28,6 +28,7 @@
@@ -135,7 +207,7 @@ index d41571b..06e806d 100644
  
  /**
   * utf8_validate()
-@@ -129,6 +130,43 @@ static int is_forbidden_ascii(unsigned char c)
+@@ -129,6 +130,119 @@ static int is_forbidden_ascii(unsigned char c)
   *
   * @return      SANITIZE_OK on success, negative error code otherwise.
   */
@@ -173,6 +245,82 @@ index d41571b..06e806d 100644
 +		return 1;
 +	if (usbmtp_ends_with_ci(name, len, ".lua") || usbmtp_ends_with_ci(name, len, ".sdr"))
 +		return 1;
++	return 0;
++}
++
++/*
++ * usbmtp_protected_path() (usbmtp patch)
++ *
++ * Folders whose files run as root, or are loaded as code, when the Kindle
++ * next starts KOReader or a KUAL/MRPI action: KOReader itself (except the
++ * folders people fill with their own files), KUAL extensions, MRPI packages,
++ * USBNet (SSH keys), and firmware/jailbreak update packages at the top.
++ * Nothing in them may be created, written, renamed or deleted over MTP; it
++ * can still be read. root is the storage root, path a full path under it.
++ */
++static int usbmtp_is(const char *s, size_t n, const char *word)
++{
++	size_t lw = strlen(word);
++	/* vfat drops trailing dots and spaces, and ignores case */
++	while (n > 0 && (s[n - 1] == '.' || s[n - 1] == ' '))
++		n--;
++	return n == lw && strncasecmp(s, word, lw) == 0;
++}
++
++int usbmtp_protected_path(const char *root, const char *path)
++{
++	static const char *const top[] = { "extensions", "mrpackages", "usbnet", NULL };
++	static const char *const own[] = { "fonts", "screenshots", "clipboard", "settings", "styletweaks", "news", NULL };
++	const char *c[3], *p;
++	size_t l[3], lr, n;
++	int i, k = 0;
++
++	if (!root || !path)
++		return 1;
++	lr = strlen(root);
++	while (lr > 1 && root[lr - 1] == '/')
++		lr--;
++	if (strncmp(path, root, lr) != 0 || (path[lr] != '/' && path[lr] != 0))
++		return 1; /* not under the storage root: never */
++
++	p = path + lr;
++	while (*p && k < 3) {
++		while (*p == '/')
++			p++;
++		if (!*p)
++			break;
++		c[k] = p;
++		while (*p && *p != '/')
++			p++;
++		l[k] = p - c[k];
++		k++;
++	}
++	if (k == 0)
++		return 0; /* the storage root itself */
++
++	for (i = 0; top[i]; i++)
++		if (usbmtp_is(c[0], l[0], top[i]))
++			return 1;
++
++	if (k == 1) {
++		n = l[0];
++		while (n > 0 && (c[0][n - 1] == '.' || c[0][n - 1] == ' '))
++			n--;
++		if (n >= 4 && strncasecmp(c[0] + n - 4, ".bin", 4) == 0)
++			return 1; /* update_*.bin and the like, installed as root */
++	}
++
++	if (usbmtp_is(c[0], l[0], "koreader")) {
++		if (k < 2)
++			return 1;
++		for (i = 0; own[i]; i++)
++			if (usbmtp_is(c[1], l[1], own[i]))
++				return 0;
++		if (usbmtp_is(c[1], l[1], "data") && k == 3 &&
++		    (usbmtp_is(c[2], l[2], "dict") || usbmtp_is(c[2], l[2], "tessdata")))
++			return 0;
++		return 1;
++	}
 +	return 0;
 +}
 +

@@ -20,10 +20,15 @@ file-name order):
     storage (settings, book metadata sidecars), so those would let a computer
     run code as root (also when spelled "x.lua." or "Book.sdr ", which the
     Kindle's vfat stores as "x.lua" and "Book.sdr");
+  - nothing can be created, written, renamed or deleted where files run as
+    root or are loaded as code: koreader/ (except fonts, data/dict,
+    data/tessdata, screenshots, clipboard, settings, styletweaks, news),
+    extensions/ (KUAL), mrpackages/, usbnet/, and *.bin at the top
+    (update packages); checked before SendObjectInfo's open(O_TRUNC);
   - DeleteObject refuses the storage root (handle 0), which upstream would
     empty, and "all objects" (0xFFFFFFFF);
   - GetPartialObject's size is unsigned, and a negative offset or size never
     reaches the copy (upstream: heap overflow, daemon crash).
 
 tools/build-umtprd.sh rebuilds it byte for byte. SHA-256 of bin/umtprd:
-  9134659eb5aabb22d264109fbebb45f7de6c622adbec31a8ccaeea7b827171e1
+  ab3f8ecc7ce648b361f99e7376fdd3a951ef2cd5741cf4530478afc4d8866fae

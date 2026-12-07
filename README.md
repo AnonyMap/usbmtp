@@ -199,15 +199,14 @@ successfully, so a bad update can be undone by renaming `usbmtp.koplugin.old` ba
   An automated test suite covers all of it against a simulated Kindle on every change.
 - **USB drive mode** uses 256 MB of the Kindle's storage once it has been set up.
   Tools → USB file transfer → Connection → **Erase the USB drive** frees it.
-- **Don't edit the `koreader` folder from the computer** while connected over MTP.
+- **Most of the `koreader` folder is read-only over MTP** (see [Security](#security)).
 
 ### Security
 
-**Over MTP, the connected computer can read and change everything on the Kindle's storage.**
-That includes the `koreader` folder, with KOReader's settings and any passwords saved in them.
-A stock Kindle gives any computer the same access in its normal USB mode. The difference is that
-with *When plugged into a computer → start automatically*, this happens while KOReader is
-running. So:
+**Over MTP, the connected computer can read everything on the Kindle's storage**, including
+KOReader's settings and any passwords saved in them, and change your books and files. A stock
+Kindle gives any computer the same access in its normal USB mode. The difference is that with
+*When plugged into a computer → start automatically*, this happens while KOReader is running. So:
 - Only use **start automatically** with computers you trust. The default does nothing until you
   tap Start.
 - For a computer you don't trust, use **USB drive**. That computer only sees an empty drive and
@@ -215,14 +214,19 @@ running. So:
   drive are never copied to the Kindle.
 
 The plugin also limits what a computer can do over MTP:
-- **No `.lua` files, `.sdr` folders or hidden files.** The computer can't create these, rename
-  anything to them, or change existing ones, because KOReader runs Lua code it finds in those
-  places. So KOReader plugins and patches can't be installed over MTP: exit KOReader and use
-  the Kindle's normal USB mode for those.
+- **Nothing that runs as root can be changed.** The computer can read, but not add, change,
+  rename or delete, anything in `koreader` (KOReader's program, plugins and settings files),
+  `extensions` (KUAL), `mrpackages`, `usbnet`, or `.bin` update packages at the top level.
+  Inside `koreader`, these folders stay open for your own files: `fonts`, `data/dict`,
+  `data/tessdata`, `screenshots`, `clipboard`, `settings`, `styletweaks` and `news`.
+- **No `.lua` files, `.sdr` folders or hidden files** anywhere, because KOReader runs Lua code it
+  finds in those places.
+- To install KOReader plugins, patches, KUAL extensions or updates, exit KOReader and use the
+  Kindle's normal USB mode.
 - **No deleting the whole storage at once.** The bundled uMTP-Responder would otherwise delete
   everything on the Kindle if asked to delete the storage's root.
 
-Those two limits, plus a crash fix, are in our patch to uMTP-Responder (in
+These limits, plus a crash fix, are in our patch to uMTP-Responder (in
 `usbmtp.koplugin/mtp/umtprd-source/`). The shipped binary rebuilds byte for byte from upstream
 source plus our patches with `tools/build-umtprd.sh`, so anyone can check it matches.
 

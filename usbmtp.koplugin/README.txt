@@ -123,13 +123,14 @@ SAFETY RAILS (automatic)
     is closed (sharing continues) so KOReader never reads a half-copied file.
   - Keeps the Kindle awake while sharing.
   - After a crash, offers to clean up on the next launch.
-  Don't edit the "koreader" folder from the computer while sharing.
-  Over MTP the computer can read and change everything on the Kindle,
-  except that it can't create or change .lua files, .sdr folders or
-  hidden files (KOReader runs Lua from those). Install plugins and
-  patches with KOReader closed. Only use "start automatically" with
-  computers you trust; for others, use the USB drive connection, which
-  can't touch what's already on the Kindle.
+  Over MTP the computer can read everything on the Kindle and change your
+  books and files, but not what runs as root: koreader/ (except fonts,
+  data/dict, data/tessdata, screenshots, clipboard, settings, styletweaks,
+  news), extensions/, mrpackages/, usbnet/, top-level .bin files, and no
+  .lua files, .sdr folders or hidden files anywhere. Install plugins,
+  patches and updates with KOReader closed. Only use "start automatically"
+  with computers you trust; for others, use the USB drive connection,
+  which can't touch what's already on the Kindle.
 
 IF IT DOESN'T WORK
   - Menu > USB file transfer > Status / diagnostics (state, the end
