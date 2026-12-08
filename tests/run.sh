@@ -231,7 +231,7 @@ else
     echo "SKIP updater scenarios (set KOREADER_BASE to a koreader-base checkout; needs zip, lua-dkjson, lua-filesystem, libarchive13)"
 fi
 
-echo "== umtprd: our patches apply to the bundled source, and the name filter"
+echo "== umtprd: our patches apply to the bundled source; the filters; the write operations"
 if command -v gcc >/dev/null && command -v patch >/dev/null; then
     U="$(mktemp -d)"
     SRC="${REPO}/usbmtp.koplugin/mtp/umtprd-source"
@@ -239,13 +239,18 @@ if command -v gcc >/dev/null && command -v patch >/dev/null; then
           for p in "$SRC"/*.patch; do patch -p1 -s <"$p" || echo "PATCH FAILED: $p"; done &&
           grep -c "usbmtp patch" src/mtp_operations/mtp_op_deleteobject.c src/mtp_operations/mtp_ops_helpers.c src/mtp_operations/mtp_op_getpartialobject.c &&
           gcc -Wall -I./inc -o "$U/names" "${REPO}/tests/umtprd_names_test.c" src/mtp_sanitize.c 2>&1 &&
-          "$U/names") 2>&1)"
+          "$U/names" &&
+          echo "== ops" &&
+          gcc -w -I./inc -o "$U/ops" "${REPO}/tests/umtprd_ops_test.c" \
+              $(ls src/*.c src/mtp_operations/*.c | grep -v -e umtprd.c -e usb_gadget.c) -lpthread 2>&1 &&
+          mkdir "$U/run" && { "$U/ops" "$U/run" 2>&1 | grep -v -e '- Info\]' -e '- Error\]'; }) 2>&1)"
     rm -rf "$U"
     printf '%s\n' "$o" | grep -E "^FAIL|FAILED|error" | sed 's/^/    /'
     expect "patches apply in build order" "$o" "mtp_op_deleteobject.c:1" "mtp_ops_helpers.c:1" "mtp_op_getpartialobject.c:1"
     expect_not "  (no patch failed)" "$o" "PATCH FAILED"
     expect "name and location filters: .lua, .sdr, hidden names and code locations are protected; books, fonts, dictionaries aren't" "$o" 'PASS protected."Dune.epub". = 0' 'PASS protected_path../mnt/base-us/koreader/koreader.sh.. = 1' 'PASS outside the root'
     expect_not "  (every name case right)" "$o" "^FAIL"
+    expect "MTP operations, run for real on a scratch folder: books and fonts copy, rename and delete; protected places refused untouched" "$o" "PASS a book copied into documents/ arrives" "PASS a font copied into koreader/fonts arrives" "PASS replacing koreader/koreader.sh is refused, and the file is not emptied" "^all passed"
 else
     echo "SKIP umtprd patch checks (needs gcc and patch)"
 fi

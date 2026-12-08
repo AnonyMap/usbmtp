@@ -11,7 +11,7 @@ index 43c4f5f..64bb8bc 100644
  
  int check_realpath(char *rootpath, char *pathtocheck);
 diff --git a/src/mtp.c b/src/mtp.c
-index 569b65a..af20dcf 100644
+index 569b65a..83b40c4 100644
 --- a/src/mtp.c
 +++ b/src/mtp.c
 @@ -266,6 +266,13 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
@@ -32,7 +32,7 @@ index 569b65a..af20dcf 100644
  							snprintf(tmp_path,tmp_path_len,"%s/%s",parent_folder,tmp_str);
  							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Creating %s ...",tmp_path);
  
-+							if( usbmtp_protected_path(mtp_get_storage_root(ctx, entry->storage_id), tmp_path) )
++							if( usbmtp_protected_path(mtp_get_storage_root(ctx, storage_id), tmp_path) )
 +							{
 +								PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : %s is in a protected location !",tmp_path);
 +								if(parent_folder)
@@ -58,12 +58,13 @@ index 569b65a..af20dcf 100644
  				PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : 0x%x objectformat Size %d, Parent 0x%.8x, type: %x, strlen %d str:%s",objectformat,objectsize,parent_handle,type,string_len,tmp_str);
  
  				entry = get_entry_by_handle_and_storageid(ctx->fs_db, parent_handle,storage_id);
-@@ -386,6 +409,16 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+@@ -386,6 +409,17 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
  							snprintf(tmp_path, tmp_path_len, "%s/%s",parent_folder,tmp_str);
  							PRINT_DEBUG("MTP_OPERATION_SEND_OBJECT_INFO : Creating %s ...",tmp_path);
  
 +							// usbmtp patch: before open(O_TRUNC), which would empty an existing file
-+							if( usbmtp_protected_path(mtp_get_storage_root(ctx, entry->storage_id), tmp_path) )
++							// (entry is NULL here: use the storage_id parameter)
++							if( usbmtp_protected_path(mtp_get_storage_root(ctx, storage_id), tmp_path) )
 +							{
 +								PRINT_ERROR("MTP_OPERATION_SEND_OBJECT_INFO : %s is in a protected location !",tmp_path);
 +								if(parent_folder)
@@ -75,7 +76,7 @@ index 569b65a..af20dcf 100644
  							tmp_file_entry.isdirectory = 0;
  							strcpy(tmp_file_entry.filename,tmp_str);
  							tmp_file_entry.size = objectsize;
-@@ -500,6 +533,37 @@ int check_handle_access( mtp_ctx * ctx, fs_entry * entry, uint32_t handle, int w
+@@ -500,6 +534,37 @@ int check_handle_access( mtp_ctx * ctx, fs_entry * entry, uint32_t handle, int w
  			return 1;
  		}
  
