@@ -31,4 +31,4 @@ file-name order):
     reaches the copy (upstream: heap overflow, daemon crash).
 
 tools/build-umtprd.sh rebuilds it byte for byte. SHA-256 of bin/umtprd:
-  ab3f8ecc7ce648b361f99e7376fdd3a951ef2cd5741cf4530478afc4d8866fae
+  eaa44ade100889ac34f9f41f9f3756ae3a7ac59a0512fc9e29117fd8733cdad4
