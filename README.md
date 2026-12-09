@@ -125,9 +125,13 @@ KOReader.
 
 **Calibre doesn't see the Kindle on Linux?** Only one program can use an MTP device at a time,
 and KDE's `kiod6` grabs it in the background. Quit Calibre, run `killall kiod6`, start Calibre,
-and replug. To fix it for good, install
-[`tools/69-zz-usbmtp-calibre.rules`](tools/69-zz-usbmtp-calibre.rules) (instructions inside).
-After that, Calibre always gets the Kindle, and the file manager stops showing it.
+and replug. Or skip the cable: KOReader's own wireless Calibre connection (Tools → Calibre) has
+no such conflict.
+
+*Installed the udev rule earlier versions offered (`69-zz-usbmtp-calibre.rules` or
+`69-zz-kindle-mtp-calibre.rules`)?* Remove it: on some desktops it makes the Kindle show up as a
+read-only camera. `sudo rm /etc/udev/rules.d/69-zz-*-calibre.rules`, then
+`sudo udevadm control --reload` and replug.
 
 KOReader's own Calibre plugin can then search your books by series, tags and author: Tools →
 Calibre → Search settings → Manage libraries → **Rescan disk for calibre libraries**.
@@ -265,7 +269,7 @@ Kindle model, the plugin version (from **About**), and the two log files.
 | `usbmtp.koplugin/mtp/umtprd-source/` | uMTP-Responder source, license (GPLv3), our patches, and the binary's checksum |
 | `usbmtp.koplugin/usbmtp_drive.lua`, `usbmtp_fat.lua` | USB drive mode |
 | `usbmtp.koplugin/usbmtp_updater.lua` | The self-updater |
-| `tools/` | umtprd build script, release script, Linux diagnostics, Calibre udev rule |
+| `tools/` | umtprd build script, release script, Linux diagnostics |
 | `tests/` | The test suite |
 
 - **Tests:** `sudo sh tests/run.sh` runs the real scripts and plugin code against a simulated
