@@ -104,9 +104,9 @@ CALIBRE
      the Kindle in the background even with no Dolphin window open, and
      Calibre then fails silently until you replug. To fix it once:
        quit Calibre > run "killall kiod6" > start Calibre > replug.
-     To fix it for good, install the udev rule from the project's
-     tools/69-zz-usbmtp-calibre.rules (instructions inside the file).
-     Dolphin then stops showing the Kindle; Calibre always gets it.
+     Or use KOReader's wireless Calibre connection (Tools > Calibre).
+     If you installed the old 69-zz-*-calibre.rules udev rule, remove it:
+     it can make the Kindle show up as a read-only camera.
   2. Answer Yes to "Manage the Kindle (MTP)?".
   3. Once: right-click the device icon > Configure this device > Ignored
      folders: untick "koreader" (much faster scans).
