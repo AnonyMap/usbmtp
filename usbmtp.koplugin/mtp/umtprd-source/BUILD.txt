@@ -22,7 +22,8 @@ file-name order):
     Kindle's vfat stores as "x.lua" and "Book.sdr");
   - nothing can be created, written, renamed or deleted where files run as
     root or are loaded as code: koreader/ (except fonts, data/dict,
-    data/tessdata, screenshots, clipboard, settings, styletweaks, news),
+    data/tessdata, screenshots, clipboard, styletweaks, news; not
+    settings, where KOReader's SSH server reads authorized_keys),
     extensions/ (KUAL), mrpackages/, usbnet/, and *.bin at the top
     (update packages); checked before SendObjectInfo's open(O_TRUNC);
   - DeleteObject refuses the storage root (handle 0), which upstream would
@@ -31,4 +32,4 @@ file-name order):
     reaches the copy (upstream: heap overflow, daemon crash).
 
 tools/build-umtprd.sh rebuilds it byte for byte. SHA-256 of bin/umtprd:
-  eaa44ade100889ac34f9f41f9f3756ae3a7ac59a0512fc9e29117fd8733cdad4
+  d2334ef08ca7b35905e2b61a46dfd20fa15ab1a1422ddad611897623d8aa1954

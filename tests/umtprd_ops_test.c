@@ -209,7 +209,7 @@ int main(int argc, char **argv)
 	if (argc < 2)
 		return 2;
 	snprintf(root, sizeof(root), "%s/base-us", argv[1]);
-	snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir -p '%s/documents' '%s/koreader/fonts' '%s/koreader/plugins'", root, root, root, root);
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s' && mkdir -p '%s/documents' '%s/koreader/fonts' '%s/koreader/plugins' '%s/koreader/settings'", root, root, root, root, root);
 	if (system(cmd))
 		return 2;
 	mkfile("koreader/koreader.sh", "original launcher");
@@ -268,6 +268,11 @@ int main(int argc, char **argv)
 	      "replacing koreader/koreader.sh is refused, and the file is not emptied");
 	r = send_info(ctx, handle_of(ctx, kor, "plugins"), "evil.koplugin", 1, 0);
 	check(r == MTP_RESPONSE_ACCESS_DENIED && !exists("koreader/plugins/evil.koplugin"), "no new folder in koreader/plugins");
+	r = send_info(ctx, handle_of(ctx, kor, "settings"), "SSH", 1, 0);
+	check(r == MTP_RESPONSE_ACCESS_DENIED && !exists("koreader/settings/SSH"),
+	      "no koreader/settings/SSH (where KOReader's SSH server reads authorized_keys)");
+	r = send_info(ctx, handle_of(ctx, kor, "settings"), "statistics.sqlite3", 0, 1);
+	check(r == MTP_RESPONSE_ACCESS_DENIED && !exists("koreader/settings/statistics.sqlite3"), "nothing else in koreader/settings either");
 	r = send_info(ctx, 0xFFFFFFFF, "extensions", 1, 0);
 	check(r == MTP_RESPONSE_ACCESS_DENIED && !exists("extensions"), "no extensions/ folder");
 	r = send_info(ctx, 0xFFFFFFFF, "update_kindle.bin", 0, 3);

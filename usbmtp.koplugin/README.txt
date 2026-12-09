@@ -125,8 +125,7 @@ SAFETY RAILS (automatic)
   - After a crash, offers to clean up on the next launch.
   Over MTP the computer can read everything on the Kindle and change your
   books and files, but not what runs as root: koreader/ (except fonts,
-  data/dict, data/tessdata, screenshots, clipboard, settings, styletweaks,
-  news), extensions/, mrpackages/, usbnet/, top-level .bin files, and no
+  data/dict, data/tessdata, screenshots, clipboard, styletweaks, news), extensions/, mrpackages/, usbnet/, top-level .bin files, and no
   .lua files, .sdr folders or hidden files anywhere. Install plugins,
   patches and updates with KOReader closed. Only use "start automatically"
   with computers you trust; for others, use the USB drive connection,

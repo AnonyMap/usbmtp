@@ -218,7 +218,7 @@ The plugin also limits what a computer can do over MTP:
   rename or delete, anything in `koreader` (KOReader's program, plugins and settings files),
   `extensions` (KUAL), `mrpackages`, `usbnet`, or `.bin` update packages at the top level.
   Inside `koreader`, these folders stay open for your own files: `fonts`, `data/dict`,
-  `data/tessdata`, `screenshots`, `clipboard`, `settings`, `styletweaks` and `news`.
+  `data/tessdata`, `screenshots`, `clipboard`, `styletweaks` and `news`.
 - **No `.lua` files, `.sdr` folders or hidden files** anywhere, because KOReader runs Lua code it
   finds in those places.
 - To install KOReader plugins, patches, KUAL extensions or updates, exit KOReader and use the
