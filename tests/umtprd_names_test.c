@@ -85,7 +85,9 @@ int main(void)
 	expect_path("/KOREADER/Fonts/x.otf", 0);
 	expect_path("/koreader/screenshots/a.png", 0);
 	expect_path("/koreader/clipboard/a.txt", 0);
-	expect_path("/koreader/settings/statistics.sqlite3", 0);
+	expect_path("/koreader/settings/statistics.sqlite3", 1);
+	expect_path("/koreader/settings/SSH/authorized_keys", 1); /* KOReader's SSH server: root */
+	expect_path("/koreader/settings/ssh/authorized_keys", 1);
 	expect_path("/koreader/styletweaks/a.css", 0);
 	expect_path("/koreader/news/feed.epub", 0);
 	expect_path("/koreader/data/dict/en/en.ifo", 0);

@@ -197,7 +197,7 @@ index 98d6df3..1c8391c 100644
  
  				if(!set_storage_giduid(ctx, entry->storage_id))
 diff --git a/src/mtp_sanitize.c b/src/mtp_sanitize.c
-index d41571b..8613a24 100644
+index d41571b..9009d72 100644
 --- a/src/mtp_sanitize.c
 +++ b/src/mtp_sanitize.c
 @@ -28,6 +28,7 @@
@@ -208,7 +208,7 @@ index d41571b..8613a24 100644
  
  /**
   * utf8_validate()
-@@ -129,6 +130,119 @@ static int is_forbidden_ascii(unsigned char c)
+@@ -129,6 +130,120 @@ static int is_forbidden_ascii(unsigned char c)
   *
   * @return      SANITIZE_OK on success, negative error code otherwise.
   */
@@ -271,7 +271,8 @@ index d41571b..8613a24 100644
 +int usbmtp_protected_path(const char *root, const char *path)
 +{
 +	static const char *const top[] = { "extensions", "mrpackages", "usbnet", NULL };
-+	static const char *const own[] = { "fonts", "screenshots", "clipboard", "settings", "styletweaks", "news", NULL };
++	/* (not settings: KOReader's SSH server reads settings/SSH/authorized_keys) */
++	static const char *const own[] = { "fonts", "screenshots", "clipboard", "styletweaks", "news", NULL };
 +	const char *c[3], *p;
 +	size_t l[3], lr, n;
 +	int i, k = 0;
