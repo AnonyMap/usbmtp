@@ -7,11 +7,11 @@
 # Everything happens inside a private mount namespace, so the host is untouched
 # apart from a few empty placeholder files it removes again at the end.
 #
-# Needs: Linux, root, unshare (util-linux), luajit. Optional: busybox
+# Needs Linux, root, unshare, LuaJIT and KOREADER_BASE (see README). Optional: busybox
 # (then the scripts run under BusyBox ash + applets, like on the Kindle).
-#   sudo sh tests/run.sh          # BusyBox if available
-#   sudo BB=0 sh tests/run.sh     # force the host's /bin/sh and coreutils
-#   sudo PLUGIN_LOG=/tmp/p.log sh tests/run.sh   # keep the plugin scenarios' full output
+#   sudo --preserve-env=KOREADER_BASE sh tests/run.sh          # BusyBox if available
+#   sudo --preserve-env=KOREADER_BASE BB=0 sh tests/run.sh     # force the host's /bin/sh and coreutils
+#   sudo --preserve-env=KOREADER_BASE PLUGIN_LOG=/tmp/p.log sh tests/run.sh   # keep the plugin scenarios' full output
 set -u
 
 REPO="$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)"
@@ -22,6 +22,7 @@ PLUG="${BASE}/plugin"
 [ "$(id -u)" = 0 ] || { echo "run as root (needs mount namespaces)"; exit 1; }
 command -v unshare >/dev/null || { echo "missing unshare"; exit 1; }
 command -v luajit >/dev/null || { echo "missing luajit"; exit 1; }
+[ -f "${KOREADER_BASE:-}/ffi/sha2.lua" ] || { echo "set KOREADER_BASE to a koreader-base checkout"; exit 1; }
 if [ -z "${BB:-}" ]; then
     if command -v busybox >/dev/null && busybox sh -c 'type uname' 2>/dev/null | grep -q /; then BB=1; else BB=0; fi
 fi
@@ -85,7 +86,7 @@ echo "== static checks"
 if command -v luacheck >/dev/null; then
     # Catches e.g. a local function used before its definition (it becomes a nil global).
     o="$(luacheck --no-color --std luajit --globals G_reader_settings --no-unused-args --no-max-line-length --codes \
-        "${REPO}/usbmtp.koplugin/main.lua" "${REPO}/usbmtp.koplugin/usbmtp_updater.lua" "${REPO}/usbmtp.koplugin/_meta.lua" 2>&1)"
+        "${REPO}"/usbmtp.koplugin/*.lua 2>&1)"
     expect "luacheck (no undefined globals or other warnings)" "$o" "0 warnings / 0 errors"
 else
     echo "SKIP luacheck (not installed)"
@@ -115,7 +116,7 @@ expect "stock driver restored with exact settings (incl. a value with spaces)" "
 V="$(tr -d ' \n' < "${REPO}/usbmtp.koplugin/mtp/VERSION")"
 expect "version stamped and shown" "$o" "version in umtprd.conf: firmware_version \"usbmtp ${V}\"" "^version: *${V}" "USB serial: *<serial>"
 expect "reports the Kindle's own serial" "$o" 'serial in umtprd.conf: serial "G000AB12CD34EF56"' "serial in gadget: G000AB12CD34EF56"
-fresh_plugin; o="$(ns : sh -c "M=${PLUG}/usbmtp.koplugin/mtp
+fresh_plugin; o="$(ns 'echo G000AB12CD34EF56 >/sys/module/g_mass_storage/parameters/iSerialNumber' sh -c "M=${PLUG}/usbmtp.koplugin/mtp
     for i in 1 2; do sh \$M/mtp-start.sh >/dev/null; sh \$M/mtp-status.sh >/tmp/kmtp-test/status\$i; sh \$M/mtp-stop.sh >/dev/null; done
     echo \"serial in logs or status: \$(cat \$M/mtp.log \$M/mtp.log.1 \$M/umtprd-last.log /tmp/kmtp-test/status1 /tmp/kmtp-test/status2 | grep -c G000AB12CD34EF56)\"
     echo \"umtprd log: \$(cat \$M/umtprd-last.log /tmp/kmtp-test/status1 | grep -c 'config: serial \\\"<serial>\\\"')\"
@@ -241,7 +242,7 @@ if command -v gcc >/dev/null && command -v patch >/dev/null; then
           gcc -Wall -I./inc -o "$U/names" "${REPO}/tests/umtprd_names_test.c" src/mtp_sanitize.c 2>&1 &&
           "$U/names" &&
           echo "== ops" &&
-          gcc -w -I./inc -o "$U/ops" "${REPO}/tests/umtprd_ops_test.c" \
+          gcc -w -I./inc -Wl,--wrap=write -o "$U/ops" "${REPO}/tests/umtprd_ops_test.c" \
               $(ls src/*.c src/mtp_operations/*.c | grep -v -e umtprd.c -e usb_gadget.c) -lpthread 2>&1 &&
           mkdir "$U/run" && { "$U/ops" "$U/run" 2>&1 | grep -v -e '- Info\]' -e '- Error\]'; }) 2>&1)"
     rm -rf "$U"

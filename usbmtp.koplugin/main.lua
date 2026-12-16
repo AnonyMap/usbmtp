@@ -135,7 +135,7 @@ end
 local function bookStamp(file)
     local a = lfs.attributes(file)
     if not a then return nil end
-    return string.format("%s:%s", tostring(a.size), tostring(a.modification))
+    return string.format("%s:%s:%s", tostring(a.size), tostring(a.modification), tostring(a.ino))
 end
 
 ---------------------------------------------------------------------------
@@ -144,6 +144,7 @@ end
 
 local Ctl = {
     mtp_dir = nil,
+    generation = 0,       -- invalidate delayed UI callbacks across sessions
     active = false,       -- a session we started in this run
     dialog = nil,         -- the transfer dialog, when visible
     hidden = false,       -- user chose to keep reading/browsing
@@ -245,7 +246,12 @@ function Ctl:rememberOpenBook(file)
     self.book = file and { file = file, stamp = bookStamp(file) } or nil
 end
 
-function Ctl:start(mode)
+-- Include transfers started from the shell or left behind after a crash.
+local function idle()
+    return not Ctl.active and not fileExists(STATE_FILE) and not daemonAlive()
+end
+
+function Ctl:start(mode, share_existing)
     mode = mode or connMode()
     self:closePrompt() -- (started some other way while it was up)
     if self.active then
@@ -262,9 +268,26 @@ function Ctl:start(mode)
         self:offerStaleCleanup()
         return
     end
+    if mode == "drive" and fileExists(Drive.IMAGE) and not share_existing then
+        -- A previous or interrupted session may still contain private data,
+        -- including deleted files on images formatted by older versions.
+        local generation = self.generation
+        self.prompt = ConfirmBox:new{
+            text = _("The USB drive may contain files from a previous session. This computer will be able to read them. Share it again?"),
+            ok_text = _("Share again"),
+            flush_events_on_show = true,
+            ok_callback = function()
+                self.prompt = nil
+                if idle() and self.generation == generation then self:start("drive", true) end
+            end,
+            cancel_callback = function() self.prompt = nil end,
+        }
+        UIManager:show(self.prompt)
+        return
+    end
     if mode == "drive" and not fileExists(Drive.IMAGE) then
-        -- First use: a few seconds per 100 MB on this eMMC.
-        local busy = showBusy(T(_("Preparing the USB drive (first time only, %1 MB)…"), Drive.SIZE_MB))
+        -- Allocate a clean image before exporting any sectors.
+        local busy = showBusy(T(_("Preparing the USB drive (%1 MB)…"), Drive.SIZE_MB))
         local ok, err = Drive.create(Drive.IMAGE)
         UIManager:close(busy)
         if not ok then
@@ -300,6 +323,8 @@ function Ctl:start(mode)
         return
     end
 
+    self.generation = self.generation + 1
+    self.import_pending = false
     self.active = true
     self.mode = mode
     self.lun = mode == "drive" and stateValue("DRIVE_LUN") or nil
@@ -417,25 +442,14 @@ end
 -- documents/, then empty it if everything made it. Returns the books added, a
 -- summary for the message, and whether it was left for a proper eject.
 function Ctl:importDrive()
-    if not fileExists(Drive.IMAGE) then return {}, nil, false end
+    if not idle() or not fileExists(Drive.IMAGE) then return {}, nil, false end
     local busy_text = _("Adding the books from the USB drive…")
     local busy = showBusy(busy_text)
     self:keepAwake(true)
-    local okc, res, err, why = pcall(Drive.import, Drive.IMAGE, {
-        before_replace = function(us_path)
-            -- A newer copy of the open book: close it before it's replaced under KOReader.
-            -- (vfat ignores case, so "dune.epub" open is replaced by "Dune.epub".)
-            local r = openReader()
-            if r and r.document.file:lower() == us_path:lower() then
-                closeReader(r) -- (closes whatever is on top, the busy message included)
-                UIManager:close(busy)
-                busy = showBusy(busy_text)
-            end
-        end,
-    })
+    local okc, res, err, why = pcall(Drive.import, Drive.IMAGE)
     if not okc then res, err = nil, tostring(res) end -- (a malformed drive mustn't crash KOReader)
     local wiped, werr = false, nil
-    if res and #res.failed == 0 then
+    if res and #res.failed == 0 and idle() then
         local okw
         okw, wiped, werr = pcall(Drive.wipe, Drive.IMAGE)
         if not okw then wiped, werr = false, wiped end
@@ -485,6 +499,8 @@ function Ctl:stop(reason, quiet)
     local ok = self:runScript("mtp-stop.sh")
     if busy then UIManager:close(busy) end
 
+    -- A host can finish replacing the open book between the last poll and Stop.
+    if self.active and not was_drive then self:checkOpenBook(true) end
     if self.active then self:keepAwake(false) end
     self.active = false
     self.mode = nil
@@ -542,7 +558,8 @@ end
 -- added (KOReader closed, or crashed): offer them now rather than leave them
 -- waiting, unseen, until the next drive session.
 function Ctl:offerLeftovers()
-    if self.active then return end
+    if not idle() then return end
+    local generation = self.generation
     local okc, n = pcall(Drive.pending, Drive.IMAGE)
     if not okc or type(n) ~= "number" or n == 0 then return end
     UIManager:show(ConfirmBox:new{
@@ -551,6 +568,7 @@ function Ctl:offerLeftovers()
         cancel_text = _("Not now"),
         ok_callback = function()
             UIManager:nextTick(function()
+                if not idle() or self.generation ~= generation then return end
                 local books, summary = self:importDrive()
                 local FileManager = package.loaded["apps/filemanager/filemanager"]
                 if FileManager and FileManager.instance then FileManager.instance:onRefresh() end
@@ -634,7 +652,7 @@ end
 
 -- If the computer replaced or deleted the book that's open, close it before
 -- KOReader tries to read a half-copied or missing file.
-function Ctl:checkOpenBook()
+function Ctl:checkOpenBook(stopping)
     local r = openReader()
     if not r then
         self.book = nil
@@ -654,7 +672,10 @@ function Ctl:checkOpenBook()
     self:closeDialog()
     self.book = nil
     closeReader(r)
+    if stopping then return end
+    local generation = self.generation
     UIManager:nextTick(function()
+        if not self.active or self.generation ~= generation then return end
         if was_shown then self:showDialog() end
         UIManager:show(InfoMessage:new{
             text = now and _("The open book was changed from the computer, so it was closed. Open it again when the copy has finished.")
@@ -757,10 +778,12 @@ function Ctl:onCharging()
         return
     end
     self._probing = true
+    local generation = self.generation
     local tries = 0
     self._probe = function()
         tries = tries + 1
-        if self.active then
+        mode = onPlugMode()
+        if mode == "off" or self.active or self.generation ~= generation then
             self._probing = false
             return
         end
@@ -831,7 +854,9 @@ function Ctl:onResume()
     if self.stopped_by_sleep then
         self.stopped_by_sleep = false
         local ok = self.sleep_stop_ok
+        local generation = self.generation
         UIManager:scheduleIn(1, function()
+            if self.active or self.generation ~= generation or (ok and not idle()) then return end
             local text = self.import_pending
                 and _("USB file transfer was stopped because the Kindle went to sleep.")
                 or _("USB file transfer was stopped because the Kindle went to sleep.\n\nIf a file was being copied at that moment, copy it again.")
@@ -957,7 +982,10 @@ function UsbMtp:onReaderReady()
         -- ReaderUI.instance isn't set yet when ReaderReady fires; use our own ui.
         Ctl:rememberOpenBook(self.ui.document and self.ui.document.file)
         if not Ctl.hidden then
-            UIManager:nextTick(function() Ctl:showDialog() end)
+            local generation = Ctl.generation
+            UIManager:nextTick(function()
+                if Ctl.active and Ctl.generation == generation and not Ctl.hidden then Ctl:showDialog() end
+            end)
         end
     end
 end
@@ -988,17 +1016,12 @@ local function updateWorkDir()
     return DataStorage:getDataDir() .. "/cache/usbmtp-update"
 end
 
--- A session we didn't start (SSH/KUAL, or left over from a crash) also counts.
-local function anySessionRunning()
-    return Ctl.active or fileExists(STATE_FILE) or daemonAlive()
-end
-
 function UsbMtp:checkForUpdates()
     if Ctl.update_pending then
         self:offerRestart()
         return
     end
-    if anySessionRunning() then
+    if not idle() then
         UIManager:show(InfoMessage:new{ text = _("Stop the USB file transfer first, then check for updates.") })
         return
     end
@@ -1033,7 +1056,7 @@ function UsbMtp:checkForUpdates()
 end
 
 function UsbMtp:installUpdate(info)
-    if anySessionRunning() then
+    if not idle() then
         UIManager:show(InfoMessage:new{ text = _("Stop the USB file transfer first.") })
         NetworkMgr:afterWifiAction()
         return
@@ -1080,10 +1103,10 @@ function UsbMtp:connectionMenu()
         if touchmenu_instance then touchmenu_instance:updateItems() end
     end
     -- Not while a session (ours, or one left by a crash) may still be sharing it.
-    local function idle() return not Ctl.active and not fileExists(STATE_FILE) end
     -- Run `action` unless the drive holds files that weren't imported yet, or
     -- can't be read; then ask.
     local function unlessPending(what, action)
+        if not idle() then return end
         if not fileExists(Drive.IMAGE) then return action() end
         local okc, n, err = pcall(Drive.pending, Drive.IMAGE)
         if not okc then n, err = nil, n end
@@ -1094,7 +1117,10 @@ function UsbMtp:connectionMenu()
             text = T(_("The USB drive still has %1 file(s) that weren't added to the Kindle (start it and eject it on the computer to add them).\n\n%2 anyway? They will be lost."), n, what)
         end
         if not text then return action() end
-        UIManager:show(ConfirmBox:new{ text = text, ok_text = what, ok_callback = action })
+        local generation = Ctl.generation
+        UIManager:show(ConfirmBox:new{ text = text, ok_text = what, ok_callback = function()
+            if idle() and Ctl.generation == generation then action() end
+        end })
     end
     return {
         text_func = function() return T(_("Connection: %1"), modeLabel(connMode())) end,
@@ -1108,7 +1134,7 @@ function UsbMtp:connectionMenu()
             },
             {
                 text = _("USB drive (any computer, no app needed)"),
-                help_text = _("The computer sees an empty drive called \"TO KINDLE\" (any computer can use it, a Mac included). Copy books onto it and eject it; the Kindle then adds them to its documents folder. You can't see or delete the Kindle's books this way.\n\nThe drive is a file in the koreader folder that takes its full size on the Kindle."),
+                help_text = _("Copy books onto TO KINDLE and eject it to import them. Different books with the same name get numbered copies. The temporary drive takes 256 MB until import finishes."),
                 radio = true,
                 checked_func = function() return connMode() == "drive" end,
                 callback = function() G_reader_settings:saveSetting("usbmtp_mode", "drive") end,

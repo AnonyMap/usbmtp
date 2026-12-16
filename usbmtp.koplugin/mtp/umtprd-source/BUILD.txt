@@ -2,7 +2,7 @@ bin/umtprd was built from uMTP-Responder git commit
 85a26f45e1cb41359e634ec3b7fdf4e092d290b9 (v1.10.1),
 https://github.com/viveris/uMTP-Responder - full source in this folder.
 
-Build (Ubuntu 24.04, gcc-arm-linux-gnueabi 13.2):
+Build (Ubuntu 24.04, gcc-arm-linux-gnueabi 13.3.0):
   make CC=arm-linux-gnueabi-gcc \
        CFLAGS="-I./inc -Wall -O2 -march=armv7-a -mtune=cortex-a9" \
        LDFLAGS="-static -s -lpthread -lrt"
@@ -25,11 +25,16 @@ file-name order):
     data/tessdata, screenshots, clipboard, styletweaks, news; not
     settings, where KOReader's SSH server reads authorized_keys),
     extensions/ (KUAL), mrpackages/, usbnet/, and *.bin at the top
-    (update packages); checked before SendObjectInfo's open(O_TRUNC);
+    (update packages); checked before accepting the upload;
   - DeleteObject refuses the storage root (handle 0), which upstream would
     empty, and "all objects" (0xFFFFFFFF);
   - GetPartialObject's size is unsigned, and a negative offset or size never
     reaches the copy (upstream: heap overflow, daemon crash).
 
-tools/build-umtprd.sh rebuilds it byte for byte. SHA-256 of bin/umtprd:
-  d2334ef08ca7b35905e2b61a46dfd20fa15ab1a1422ddad611897623d8aa1954
+usbmtp-transfers.patch is applied last. It stages full uploads until the
+write and sync succeed, checks destination and transfer state, and checks
+the whole folder for protected files before recursive deletion.
+
+tools/build-umtprd.sh verifies the bundled archive and rebuilds offline.
+Use the compiler above for a byte-for-byte comparison. SHA-256 of bin/umtprd:
+  9c01198d64b1d9d0b6d881dc43d150a713ca27ac22ee8fa28b1b6dedaf2b246d

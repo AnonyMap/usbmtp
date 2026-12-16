@@ -72,7 +72,7 @@ local function label11(label)
 end
 
 -- Writes a fresh, empty filesystem over the start of an existing file (the data
--- area is left alone: the FAT says it's all free). Also how the drive is wiped.
+-- area is left alone, so this must never be used to wipe a shared image).
 function Fat.format(path, label)
     local f, err = io.open(path, "r+b")
     if not f then return nil, err end
@@ -180,18 +180,18 @@ function Vol:close()
     self.f = nil
 end
 
--- Up to `limit` clusters of the chain starting at `first` (nil if it's broken
--- before that). The limit also bounds a chain that loops back on itself.
+-- Reject loops and chains that never terminate within the allowed length.
 function Vol:chain(first, limit)
-    local out = {}
+    local out, seen = {}, {}
     local c = first
     while #out < limit do
-        if c < 2 or c >= self.clusters + 2 then return nil end
+        if c < 2 or c >= self.clusters + 2 or c >= 0xFFF0 or seen[c] then return nil end
+        seen[c] = true
         out[#out + 1] = c
         c = u16(self.fat, 2 * c)
-        if c >= 0xFFF8 then break end -- end of chain
+        if c >= 0xFFF8 then return out end
     end
-    return out
+    return nil
 end
 
 function Vol:clusterOffset(c)
@@ -357,16 +357,13 @@ function Vol:list()
     return files, skipped
 end
 
--- Copy one file out to `dest` (written as-is; the caller picks a temp name).
-function Vol:extract(file, dest)
-    local out, err = io.open(dest, "wb")
-    if not out then return nil, err end
-    local function fail(msg) out:close(); os.remove(dest); return nil, msg end
+-- One validated, bounded read path for comparison, hashing and extraction.
+function Vol:stream(file, consume)
     if file.size > 0 then
         local need = math.ceil(file.size / self.csize)
         local ch = self:chain(file.cluster, need)
         if not ch or #ch < need then
-            return fail("incomplete on the drive (was it ejected before unplugging?)")
+            return nil, "incomplete or damaged file on the drive"
         end
         local left = file.size
         local i = 1
@@ -376,13 +373,28 @@ function Vol:extract(file, dest)
             while ch[i + n] == first + n and n * self.csize < 1048576 do n = n + 1 end
             local len = math.min(n * self.csize, left)
             local data = readAt(self.f, self:clusterOffset(first), len)
-            if not data then return fail("read error") end
-            if not out:write(data) then return fail("write error (Kindle full?)") end
+            if not data then return nil, "read error" end
+            local ok, err = consume(data)
+            if not ok then return nil, err end
             left = left - len
             i = i + n
         end
     end
-    if not out:close() then os.remove(dest); return nil, "write error (Kindle full?)" end
+    return true
+end
+
+function Vol:extract(file, dest, hash)
+    local out, err = io.open(dest, "wb")
+    if not out then return nil, err end
+    local ok, why = self:stream(file, function(data)
+        if hash then hash(data) end
+        return out:write(data)
+    end)
+    local closed, cerr = out:close()
+    if not ok or not closed then
+        os.remove(dest)
+        return nil, why or cerr or "write error (Kindle full?)"
+    end
     return true
 end
 

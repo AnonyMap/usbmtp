@@ -1,0 +1,585 @@
+diff --git a/inc/fs_handles_db.h b/inc/fs_handles_db.h
+index 81135b6..ff57767 100644
+--- a/inc/fs_handles_db.h
++++ b/inc/fs_handles_db.h
+@@ -117,2 +117,3 @@ char * build_full_path(fs_handles_db * db,char * root_path,fs_entry * entry);
+ 
++int fs_check_tree(const char *folder);
+ int fs_remove_tree( char *folder );
+diff --git a/inc/mtp.h b/inc/mtp.h
+index 3868323..86565c5 100644
+--- a/inc/mtp.h
++++ b/inc/mtp.h
+@@ -125,2 +125,4 @@ typedef struct mtp_ctx_
+ 	uint32_t SendObjInfoHandle;
++	uint32_t upload_tx;
++	uint16_t upload_op;
+ 	mtp_size SendObjInfoSize;
+@@ -181,2 +183,3 @@ int mtp_push_event(mtp_ctx * ctx, uint32_t event, int nbparams, uint32_t * param
+ 
++void reset_upload(mtp_ctx *ctx);
+ void mtp_deinit_responder(mtp_ctx * ctx);
+diff --git a/src/fs_handles_db.c b/src/fs_handles_db.c
+index a5cd57d..f9beaaf 100644
+--- a/src/fs_handles_db.c
++++ b/src/fs_handles_db.c
+@@ -47,65 +47,40 @@
+ 
+-int fs_remove_tree( char *folder )
++// Preflight the actual filesystem, including entries absent from the MTP
++// database. Recheck each name during removal in case KOReader added a sidecar.
++static int walk_tree(const char *folder, int erase, unsigned depth)
+ {
+-	struct dirent *d;
+-	DIR * dir;
+-	struct stat64 fileStat;
+-	char * tmpstr;
+-	int del_fail;
+-
+-	del_fail = 0;
+-
+-	dir = opendir (folder);
+-	if( dir )
++	if(depth > 64) return -1;
++	DIR *dir = opendir(folder);
++	if(!dir) return -1;
++	int failed = 0;
++	while(!failed)
+ 	{
+-		do
+-		{
+-			d = readdir (dir);
+-			if( d )
+-			{
+-				tmpstr = malloc (strlen(folder) + strlen(d->d_name) + 4 );
+-				if( tmpstr )
+-				{
+-					strcpy(tmpstr,folder);
+-					strcat(tmpstr,"/");
+-					strcat(tmpstr,d->d_name);
+-
+-					memset(&fileStat,0,sizeof(struct stat64));
+-					if( !lstat64 (tmpstr, &fileStat) )
+-					{
+-						if ( S_ISDIR ( fileStat.st_mode ) )
+-						{
+-							if( strcmp(d->d_name,"..") && strcmp(d->d_name,".") )
+-							{
+-								if( fs_remove_tree(tmpstr) )
+-									del_fail = 1;
+-							}
+-						}
+-						else
+-						{
+-							if( remove(tmpstr) )
+-								del_fail = 1;
+-						}
+-					}
+-
+-					free(tmpstr);
+-				}
+-				else
+-				{
+-					del_fail = 1;
+-				}
+-			}
+-		}while(d);
+-
+-		closedir(dir);
+-
+-		if( remove(folder) )
+-			del_fail = 1;
+-	}
+-	else
+-	{
+-		del_fail = 1;
++		errno = 0;
++		struct dirent *d = readdir(dir);
++		if(!d) { failed = errno != 0; break; }
++		if(!strcmp(d->d_name, ".") || !strcmp(d->d_name, "..")) continue;
++		if(usbmtp_protected_name(d->d_name)) { failed = 1; break; }
++
++		size_t len = strlen(folder) + strlen(d->d_name) + 2;
++		char *path = malloc(len);
++		if(!path) { failed = 1; break; }
++		snprintf(path, len, "%s/%s", folder, d->d_name);
++		struct stat st;
++		if(lstat(path, &st)) failed = 1;
++		else if(S_ISDIR(st.st_mode)) failed = walk_tree(path, erase, depth + 1);
++		else if(!S_ISREG(st.st_mode) || (erase && unlink(path))) failed = 1;
++		free(path);
+ 	}
++	closedir(dir);
++	return failed || (erase && rmdir(folder)) ? -1 : 0;
++}
++
++int fs_check_tree(const char *folder)
++{
++	return walk_tree(folder, 0, 0);
++}
+ 
+-	return del_fail;
++int fs_remove_tree(char *folder)
++{
++	return walk_tree(folder, 1, 0);
+ }
+@@ -312,2 +287,3 @@ fs_entry * alloc_entry(fs_handles_db * db, filefoundinfo *fileinfo, uint32_t par
+ 
++	entry->file_descriptor = -1;
+ 	entry->handle = db->next_handle;
+@@ -364,2 +340,3 @@ fs_entry * alloc_root_entry(fs_handles_db * db, uint32_t storage_id)
+ 
++	entry->file_descriptor = -1;
+ 	entry->handle = 0x00000000;
+@@ -583,2 +560,3 @@ char * build_full_path(fs_handles_db * db,char * root_path,fs_entry * entry)
+ 			curentry = get_entry_by_handle(db, curentry->parent);
++			if(!curentry) return NULL;
+ 		}
+diff --git a/src/inotify.c b/src/inotify.c
+index a5ec549..5a68c91 100644
+--- a/src/inotify.c
++++ b/src/inotify.c
+@@ -53,2 +53,4 @@ static int get_file_info(mtp_ctx * ctx, const struct inotify_event *event, fs_en
+ 
++	// Ignore short-lived hidden staging files just as the directory scan does.
++	if(!ctx->usb_cfg.show_hidden_files && event->name[0] == '.') return 0;
+ 	if( entry && fileinfo )
+@@ -69,3 +71,8 @@ static int get_file_info(mtp_ctx * ctx, const struct inotify_event *event, fs_en
+ 				{
+-					fs_entry_stat( tmp_path, fileinfo );
++					if(!fs_entry_stat(tmp_path, fileinfo))
++					{
++						free(tmp_path);
++						free(path);
++						return 0;
++					}
+ 				}
+@@ -81,3 +88,3 @@ static int get_file_info(mtp_ctx * ctx, const struct inotify_event *event, fs_en
+ 				free( tmp_path );
+-
++				free(path);
+ 				return 1;
+diff --git a/src/mtp.c b/src/mtp.c
+index 83b40c4..0d1a662 100644
+--- a/src/mtp.c
++++ b/src/mtp.c
+@@ -33,2 +33,3 @@
+ #include <limits.h>
++#include <errno.h>
+ #include <stdlib.h>
+@@ -92,2 +93,3 @@ mtp_ctx * mtp_init_responder()
+ 
++		ctx->SendObjInfoHandle = UINT32_MAX;
+ 		ctx->SetObjectPropValue_Handle = 0xFFFFFFFF;
+@@ -207,6 +209,10 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 	fs_entry * entry;
+-	int file;
++	struct stat st;
+ 	filefoundinfo tmp_file_entry;
+ 
+-	ret_code = MTP_RESPONSE_GENERAL_ERROR;
++	ret_code = MTP_RESPONSE_INVALID_PARENT_OBJECT;
++	ctx->SendObjInfoHandle = UINT32_MAX;
++	ctx->upload_op = 0;
++	if(size < (int)sizeof(MTP_PACKET_HEADER) + 0x35)
++		return MTP_RESPONSE_INCOMPLETE_TRANSFER;
+ 
+@@ -233,2 +239,6 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 	dataset_ptr = (datain + sizeof(MTP_PACKET_HEADER));
++	if(tmp_hdr->operation != MTP_CONTAINER_TYPE_DATA ||
++	   tmp_hdr->code != MTP_OPERATION_SEND_OBJECT_INFO ||
++	   size < (int)sizeof(MTP_PACKET_HEADER) + 0x35 + 2 * dataset_ptr[0x34])
++		return MTP_RESPONSE_INVALID_DATASET;
+ 
+@@ -344,3 +354,3 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 
+-							ret_code = MTP_RESPONSE_OK;
++							ret_code = entry ? MTP_RESPONSE_OK : MTP_RESPONSE_GENERAL_ERROR;
+ 						}
+@@ -411,3 +421,3 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 
+-							// usbmtp patch: before open(O_TRUNC), which would empty an existing file
++							// usbmtp patch: never touch the destination during SendObjectInfo
+ 							// (entry is NULL here: use the storage_id parameter)
+@@ -426,27 +436,10 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 
+-							file = -1;
+-
+-							if(!set_storage_giduid(ctx, storage_id))
++							// Reserve a handle only. The data phase stages a complete file.
++							if(stat(parent_folder, &st) || !S_ISDIR(st.st_mode) ||
++							   (lstat(tmp_path, &st) ? errno != ENOENT : !S_ISREG(st.st_mode)))
+ 							{
+-								file = open(tmp_path,
+-										O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE,
+-										S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+-							}
+-
+-							restore_giduid(ctx);
+-
+-							if( file == -1)
+-							{
+-								PRINT_WARN("MTP_OPERATION_SEND_OBJECT_INFO : Can't create %s ...",tmp_path);
+-
+-								if(parent_folder)
+-									free(parent_folder);
+-
++								free(parent_folder);
+ 								free(tmp_path);
+-
+-								ret_code = MTP_RESPONSE_ACCESS_DENIED;
+-
+-								return ret_code;
++								return MTP_RESPONSE_ACCESS_DENIED;
+ 							}
+-							close( file );
+ 
+@@ -474,3 +467,3 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 
+-						ret_code = MTP_RESPONSE_OK;
++						ret_code = entry ? MTP_RESPONSE_OK : MTP_RESPONSE_GENERAL_ERROR;
+ 					}
+@@ -485,3 +478,3 @@ int parse_incoming_dataset(mtp_ctx * ctx,void * datain,int size,uint32_t * newha
+ 
+-	return MTP_RESPONSE_OK;
++	return ret_code;
+ }
+@@ -590,2 +583,22 @@ int check_handle_access( mtp_ctx * ctx, fs_entry * entry, uint32_t handle, int w
+ 
++// Called under inotify_mutex. An abandoned reservation has no file on
++// disk. Never drop an existing book or one created by a concurrent writer.
++void reset_upload(mtp_ctx *ctx)
++{
++	if(ctx->fs_db && ctx->SendObjInfoHandle != UINT32_MAX)
++	{
++		fs_entry *entry = get_entry_by_handle(ctx->fs_db, ctx->SendObjInfoHandle);
++		if(entry)
++		{
++			char *path = build_full_path(ctx->fs_db, mtp_get_storage_root(ctx, entry->storage_id), entry);
++			struct stat st;
++			if(!path || (lstat(path, &st) && errno == ENOENT))
++				entry->flags |= ENTRY_IS_DELETED;
++			free(path);
++		}
++	}
++	ctx->SendObjInfoHandle = UINT32_MAX;
++	ctx->upload_op = 0;
++}
++
+ int process_in_packet(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int rawsize)
+@@ -607,2 +620,13 @@ int process_in_packet(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int raws
+ 
++	// Only the matching command and data may consume an upload reservation.
++	if(ctx->SendObjInfoHandle != UINT32_MAX &&
++	   mtp_packet_hdr->code != MTP_OPERATION_SEND_OBJECT &&
++	   !(mtp_packet_hdr->code == MTP_OPERATION_SEND_PARTIAL_OBJECT &&
++	     mtp_packet_hdr->operation == MTP_CONTAINER_TYPE_DATA))
++	{
++		pthread_mutex_lock(&ctx->inotify_mutex);
++		reset_upload(ctx);
++		pthread_mutex_unlock(&ctx->inotify_mutex);
++	}
++
+ 	switch( mtp_packet_hdr->code )
+diff --git a/src/mtp_operations/mtp_op_sendobject.c b/src/mtp_operations/mtp_op_sendobject.c
+index 5ba02f1..e2e0ebc 100644
+--- a/src/mtp_operations/mtp_op_sendobject.c
++++ b/src/mtp_operations/mtp_op_sendobject.c
+@@ -44,143 +44,56 @@
+ 
+-uint32_t mtp_op_SendObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int * size,uint32_t * ret_params, int * ret_params_size)
+-{
+-	uint32_t response_code;
+-	fs_entry * entry;
+-	unsigned char * tmp_ptr;
+-	int file;
+-	int flags;
+-	mode_t mode;
+-	int sz;
+-
+-	if(!ctx->fs_db)
+-		return MTP_RESPONSE_SESSION_NOT_OPEN;
++#include <errno.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+-	if( pthread_mutex_lock( &ctx->inotify_mutex ) )
+-		return MTP_RESPONSE_GENERAL_ERROR;
+-
+-	response_code = MTP_RESPONSE_GENERAL_ERROR;
++static uint32_t io_error(void)
++{
++	return errno == ENOSPC ? MTP_RESPONSE_STORAGE_FULL : MTP_RESPONSE_INCOMPLETE_TRANSFER;
++}
+ 
+-	if( mtp_packet_hdr->code == MTP_OPERATION_SEND_PARTIAL_OBJECT && mtp_packet_hdr->operation == MTP_CONTAINER_TYPE_COMMAND )
++static uint32_t write_chunk(int fd, const unsigned char *data, int size)
++{
++	while(size > 0)
+ 	{
+-		ctx->SendObjInfoHandle = peek(mtp_packet_hdr, sizeof(MTP_PACKET_HEADER), 4);         // Get param 1 - Object handle
+-		ctx->SendObjInfoOffset = peek64(mtp_packet_hdr, sizeof(MTP_PACKET_HEADER) + 4, 8);   // Get param 2 - Offset in bytes
+-		ctx->SendObjInfoSize = peek(mtp_packet_hdr, sizeof(MTP_PACKET_HEADER) + 12, 4);      // Get param 3 - Max size in bytes
++		ssize_t n = write(fd, data, size);
++		if(n < 0 && errno == EINTR) continue;
++		if(n < 0) return io_error();
++		if(!n) return MTP_RESPONSE_INCOMPLETE_TRANSFER;
++		size -= n;
++		data += n;
+ 	}
++	return MTP_RESPONSE_OK;
++}
+ 
+-	if( ctx->SendObjInfoHandle != 0xFFFFFFFF )
++// Drain the data phase even on a disk error so the next command stays aligned.
++static uint32_t receive_file(mtp_ctx *ctx, MTP_PACKET_HEADER *hdr, int size, fs_entry *entry)
++{
++	int partial = hdr->code == MTP_OPERATION_SEND_PARTIAL_OBJECT;
++	mtp_size expected = ctx->SendObjInfoSize;
++	mtp_size received = 0;
++	uint32_t result = MTP_RESPONSE_OK;
++	char *path = build_full_path(ctx->fs_db, mtp_get_storage_root(ctx, entry->storage_id), entry);
++	char *tmp = NULL;
++	int fd = -1;
++	int created = 0;
++	int first = 1;
++	unsigned char *data = (unsigned char *)(hdr + 1);
++	int n = size - sizeof(*hdr);
++
++	if(!path || (entry->flags & ENTRY_IS_DIR)) { free(path); return MTP_RESPONSE_ACCESS_DENIED; }
++	if(hdr->length != UINT32_MAX)
+ 	{
+-		switch(mtp_packet_hdr->operation)
+-		{
+-			case MTP_CONTAINER_TYPE_DATA:
+-				entry = get_entry_by_handle(ctx->fs_db, ctx->SendObjInfoHandle);
+-				if(entry)
+-				{
+-					response_code = MTP_RESPONSE_GENERAL_ERROR;
+-
+-					if( check_handle_access( ctx, entry, 0x00000000, 1, &response_code) )
+-					{
+-						pthread_mutex_unlock( &ctx->inotify_mutex );
+-
+-						return response_code;
+-					}
+-
+-					if( mtp_packet_hdr->code == MTP_OPERATION_SEND_PARTIAL_OBJECT )
+-					{
+-						flags = O_RDWR | O_LARGEFILE;
+-						mode = 0;
+-					}
+-					else
+-					{
+-						flags = O_CREAT | O_WRONLY | O_TRUNC | O_LARGEFILE;
+-						mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
+-					}
+-
+-					file = entry_open(ctx->fs_db, entry, flags, mode);
+-
+-					if( file != -1 )
+-					{
+-						ctx->transferring_file_data = 1;
+-
+-						lseek64(file, ctx->SendObjInfoOffset, SEEK_SET);
+-
+-						sz = *size - sizeof(MTP_PACKET_HEADER);
+-						tmp_ptr = ((unsigned char*)mtp_packet_hdr) ;
+-						tmp_ptr += sizeof(MTP_PACKET_HEADER);
+-
+-						if(sz > 0)
+-						{
+-							if( write(file, tmp_ptr, sz) != sz)
+-							{
+-								// TODO : Handle this error case properly
+-							}
+-
+-							ctx->SendObjInfoSize -= sz;
+-						}
+-
+-						tmp_ptr = ctx->rdbuffer2;
+-						if( sz == ( ctx->usb_rd_buffer_max_size - sizeof(MTP_PACKET_HEADER) ) )
+-						{
+-							sz = ctx->usb_rd_buffer_max_size;
+-						}
+-
+-						if( mtp_packet_hdr->code == MTP_OPERATION_SEND_PARTIAL_OBJECT && ctx->SendObjInfoSize )
+-						{
+-							sz = ctx->usb_rd_buffer_max_size;
+-						}
+-
+-						while( ( sz == ctx->usb_rd_buffer_max_size ) && ( !ctx->cancel_req ) && ( sz >= 0 ) )
+-						{
+-							sz = read_usb(ctx->usb_ctx, ctx->rdbuffer2, ctx->usb_rd_buffer_max_size);
+-
+-							if( sz >= 0 )
+-							{
+-								if( write(file, tmp_ptr, sz) != sz)
+-								{
+-									// TODO : Handle this error case properly
+-								}
+-
+-								ctx->SendObjInfoSize -= sz;
+-							}
+-						};
+-
+-						entry->size = lseek64(file, 0, SEEK_END);
+-
+-						ctx->transferring_file_data = 0;
+-
+-						if( mtp_packet_hdr->code != MTP_OPERATION_SEND_PARTIAL_OBJECT )
+-							entry_close(ctx->fs_db, entry);
+-
+-						if(ctx->cancel_req)
+-						{
+-							ctx->cancel_req = 0;
+-
+-							pthread_mutex_unlock( &ctx->inotify_mutex );
+-
+-							return MTP_RESPONSE_NO_RESPONSE;
+-						}
+-
+-						response_code = MTP_RESPONSE_OK;
+-					}
+-				}
+-				else
+-				{
+-					response_code = MTP_RESPONSE_INVALID_OBJECT_HANDLE;
+-				}
+-			break;
+-			case MTP_CONTAINER_TYPE_COMMAND:
+-				PRINT_DEBUG("SEND_OBJECT : Handle 0x%.8x, Offset 0x%"SIZEHEX", Size 0x%"SIZEHEX,ctx->SendObjInfoHandle,ctx->SendObjInfoOffset,ctx->SendObjInfoSize);
+-
+-				if( check_handle_access( ctx, NULL, ctx->SendObjInfoHandle, 1, &response_code) )
+-				{
+-					pthread_mutex_unlock( &ctx->inotify_mutex );
+-
+-					return response_code;
+-				}
++		mtp_size declared = (mtp_size)hdr->length - sizeof(*hdr);
++		if(expected == UINT32_MAX) expected = declared;
++		if(declared < 0 || expected != declared) result = MTP_RESPONSE_INCOMPLETE_TRANSFER;
++	}
+ 
+-				// no response to send, wait for the data...
+-				response_code = MTP_RESPONSE_NO_RESPONSE;
+-			break;
+-			default:
+-			break;
+-		}
++	ctx->transferring_file_data = 1;
++	if(set_storage_giduid(ctx, entry->storage_id))
++		result = MTP_RESPONSE_ACCESS_DENIED;
++	else if(partial)
++	{
++		// Android partial edits intentionally modify an existing file in place.
++		fd = open(path, O_RDWR | O_LARGEFILE);
++		if(fd < 0 || lseek64(fd, ctx->SendObjInfoOffset, SEEK_SET) < 0) result = io_error();
+ 	}
+@@ -188,13 +101,88 @@ uint32_t mtp_op_SendObject(mtp_ctx * ctx,MTP_PACKET_HEADER * mtp_packet_hdr, int
+ 	{
+-		PRINT_WARN("MTP_OPERATION_SEND_OBJECT ! : Invalid Handle (0x%.8X)", ctx->SendObjInfoHandle);
+-
+-		response_code = MTP_RESPONSE_INVALID_OBJECT_HANDLE;
++		const char suffix[] = ".usbmtp-XXXXXX";
++		size_t dir = strrchr(path, '/') - path + 1;
++		tmp = malloc(dir + sizeof(suffix));
++		if(tmp)
++		{
++			memcpy(tmp, path, dir);
++			memcpy(tmp + dir, suffix, sizeof(suffix));
++			fd = mkstemp(tmp);
++			created = fd >= 0;
++		}
++		if(fd < 0) result = io_error();
+ 	}
+ 
+-	if( pthread_mutex_unlock( &ctx->inotify_mutex ) )
++	while(!ctx->cancel_req)
+ 	{
+-		response_code = MTP_RESPONSE_GENERAL_ERROR;
++		if(n < 0) { result = MTP_RESPONSE_INCOMPLETE_TRANSFER; break; }
++		received += n;
++		if(expected != UINT32_MAX && received > expected) result = MTP_RESPONSE_INCOMPLETE_TRANSFER;
++		if(result == MTP_RESPONSE_OK) result = write_chunk(fd, data, n);
++		// A host may send the header separately. A full USB buffer can be
++		// followed by another buffer or a zero-length terminator.
++		int full = n == ctx->usb_rd_buffer_max_size - (first ? (int)sizeof(*hdr) : 0);
++		if(!full && !(first && !n && hdr->length > sizeof(*hdr))) break;
++		if(expected != UINT32_MAX && received >= expected) break;
++		first = 0;
++		data = ctx->rdbuffer2;
++		n = read_usb(ctx->usb_ctx, data, ctx->usb_rd_buffer_max_size);
+ 	}
++	if(expected != UINT32_MAX && received != expected && result == MTP_RESPONSE_OK)
++		result = MTP_RESPONSE_INCOMPLETE_TRANSFER;
++	if(fd >= 0)
++	{
++		if(result == MTP_RESPONSE_OK && fsync(fd)) result = io_error();
++		if(close(fd) && result == MTP_RESPONSE_OK) result = io_error();
++	}
++	if(ctx->cancel_req)
++	{
++		ctx->cancel_req = 0;
++		result = MTP_RESPONSE_NO_RESPONSE;
++	}
++	if(created)
++	{
++		if(result == MTP_RESPONSE_OK && rename(tmp, path)) result = io_error();
++		if(result != MTP_RESPONSE_OK) unlink(tmp);
++	}
++	struct stat st;
++	if(!stat(path, &st)) entry->size = st.st_size;
++	else if(errno == ENOENT) entry->flags |= ENTRY_IS_DELETED;
++	restore_giduid(ctx);
++	ctx->transferring_file_data = 0;
++	free(tmp);
++	free(path);
++	return result;
++}
+ 
+-	return response_code;
++uint32_t mtp_op_SendObject(mtp_ctx *ctx, MTP_PACKET_HEADER *hdr, int *size, uint32_t *params, int *np)
++{
++	if(!ctx->fs_db) return MTP_RESPONSE_SESSION_NOT_OPEN;
++	if(pthread_mutex_lock(&ctx->inotify_mutex)) return MTP_RESPONSE_GENERAL_ERROR;
++
++	uint32_t result = MTP_RESPONSE_NO_VALID_OBJECT_INFO;
++	int command = hdr->operation == MTP_CONTAINER_TYPE_COMMAND;
++	if(command && hdr->code == MTP_OPERATION_SEND_PARTIAL_OBJECT)
++	{
++		if(*size < (int)sizeof(*hdr) + 16) goto reset;
++		ctx->SendObjInfoHandle = peek(hdr, sizeof(*hdr), 4);
++		ctx->SendObjInfoOffset = peek64(hdr, sizeof(*hdr) + 4, 8);
++		ctx->SendObjInfoSize = peek(hdr, sizeof(*hdr) + 12, 4);
++	}
++	if(ctx->SendObjInfoHandle == UINT32_MAX || !ctx->SendObjInfoHandle) goto reset;
++	fs_entry *entry = get_entry_by_handle(ctx->fs_db, ctx->SendObjInfoHandle);
++	if(!entry || check_handle_access(ctx, entry, 0, 1, &result)) goto reset;
++	if(command && !ctx->upload_op)
++	{
++		ctx->upload_tx = hdr->tx_id;
++		ctx->upload_op = hdr->code;
++		pthread_mutex_unlock(&ctx->inotify_mutex);
++		return MTP_RESPONSE_NO_RESPONSE;
++	}
++	if(hdr->operation == MTP_CONTAINER_TYPE_DATA && *size >= (int)sizeof(*hdr) &&
++	   ctx->upload_op == hdr->code && ctx->upload_tx == hdr->tx_id)
++		result = receive_file(ctx, hdr, *size, entry);
++reset:
++	reset_upload(ctx);
++	pthread_mutex_unlock(&ctx->inotify_mutex);
++	return result;
+ }
+diff --git a/src/mtp_operations/mtp_ops_helpers.c b/src/mtp_operations/mtp_ops_helpers.c
+index 6fe5009..06827c5 100644
+--- a/src/mtp_operations/mtp_ops_helpers.c
++++ b/src/mtp_operations/mtp_ops_helpers.c
+@@ -290,2 +290,7 @@ int delete_tree(mtp_ctx * ctx,uint32_t handle)
+ 			{
++				if(fs_check_tree(path))
++				{
++					free(path);
++					return -1;
++				}
+ 				// Remove all childs in the database

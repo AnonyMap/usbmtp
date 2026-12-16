@@ -74,7 +74,8 @@ WHILE SHARING
   After Stop, each book that arrived gets an Open button (first five).
   If the Kindle sleeps during a transfer, sharing stops; if the cable is
   still in when it wakes, you're offered Start again.
-  With MTP:
+  With MTP, allow space for a full new copy when replacing a book.
+  Deleting a folder that contains reading progress is refused.
   Linux: "Kindle (MTP)" appears in Dolphin's / GNOME Files' sidebar.
   Mac: macOS has no MTP support; use the USB drive connection, or the
        OpenMTP app (quit Photos and Image Capture first).
@@ -82,16 +83,19 @@ WHILE SHARING
 
 USB DRIVE (Mac, Windows, any computer, no app)
   Set Connection > USB drive, then start as usual.
-  1. A drive called TO KINDLE appears on the computer (empty).
+  1. A drive called TO KINDLE appears on the computer.
   2. Copy books onto it. Folders are kept.
   3. Eject it on the computer.
-  4. The Kindle copies them into documents/, empties the drive, and
+  4. The Kindle copies them into documents/, removes the drive, and
      offers to open them.
   The drive is a 256 MB file, koreader/usbmtp-drive.img, so the Kindle's
   own storage is never shared: the computer can only add books, not see
   or delete them.
-  First start creates it (takes a while). It keeps using that space;
-  Connection > Erase the USB drive frees it.
+  Identical books are skipped. Different editions get numbered names.
+  Preparing a fresh drive after each complete import takes a moment.
+  Only choose Share again with a trusted computer. A retained drive may
+  contain private files from a previous session. Connection > Erase the
+  USB drive discards them, including books still waiting for import.
   Anything that can't be copied stays on the drive and is listed.
   Eject before unplugging or tapping Stop: if the computer still has the
   drive open, nothing is added (the last book may be incomplete). The
@@ -128,8 +132,8 @@ SAFETY RAILS (automatic)
   data/dict, data/tessdata, screenshots, clipboard, styletweaks, news), extensions/, mrpackages/, usbnet/, top-level .bin files, and no
   .lua files, .sdr folders or hidden files anywhere. Install plugins,
   patches and updates with KOReader closed. Only use "start automatically"
-  with computers you trust; for others, use the USB drive connection,
-  which can't touch what's already on the Kindle.
+  with computers you trust. USB drive mode limits access to its transfer
+  image. Only open books from trusted sources.
 
 IF IT DOESN'T WORK
   - Menu > USB file transfer > Status / diagnostics (state, the end

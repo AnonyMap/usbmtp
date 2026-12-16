@@ -8,7 +8,7 @@ so you have to exit KOReader every time you want to add a book. This plugin conn
 to the computer in one of two ways, without exiting:
 
 - **MTP**: the computer browses the Kindle's folders, like a phone. Built into Windows and Linux.
-- **USB drive**: the computer sees an empty drive called **TO KINDLE**. Drop books on it and eject
+- **USB drive**: the computer sees a temporary drive called **TO KINDLE**. Drop books on it and eject
   it, and the Kindle adds them to its library. Works on any computer, including a Mac, with
   nothing to install.
 
@@ -89,14 +89,17 @@ Mac steps below; on Windows, eject the drive by right-clicking **TO KINDLE** →
 
 macOS can't use MTP devices without an extra app, so use **USB drive**:
 1. On the Kindle: Tools → USB file transfer → **Connection** → **USB drive**. You only do this once.
-2. Plug the Kindle into the Mac and tap **Start USB file transfer**. The first time, the Kindle
-   takes a moment to prepare the drive.
+2. Plug the Kindle into the Mac and tap **Start USB file transfer**. The Kindle takes a
+   moment to prepare a fresh drive after each complete import.
 3. A drive called **TO KINDLE** appears in Finder. Drag your books onto it. Folders are kept.
 4. **Eject TO KINDLE** in Finder (the ⏏ button next to it). The Kindle adds the books to its
-   library, empties the drive, and offers to open them.
+   library, removes the temporary drive, and offers to open them.
 
-**Always eject before unplugging.** If you don't, the Kindle leaves the books on the drive and
-asks you to start again and eject. That way a half-copied book never replaces a good one.
+**Always eject before unplugging.** If the drive is marked in use, the Kindle keeps it
+for another try. Start again with a trusted computer, choose **Share again** and eject it.
+
+Identical files are skipped. A different book with an existing name gets a number,
+such as `Dune (2).epub`. The original and its reading progress stay in place.
 
 The drive only adds books. It can't show you or delete what's already on the Kindle. For that,
 use an MTP app such as [OpenMTP](https://openmtp.ganeshrvel.com/) with the **MTP** connection.
@@ -166,7 +169,12 @@ The details:
   stock USB.
 - In USB drive mode, the Kindle formats and reads the image itself (`usbmtp_fat.lua`), so it
   needs nothing beyond the Kindle's own kernel modules. It only imports a drive the computer
-  ejected properly, and only empties it once every book made it across.
+  marked clean. After a successful import it flushes the files and folders to storage and
+  removes the image. A failed import leaves the image available for retry.
+- For a full MTP upload, the responder writes a temporary file in the destination folder.
+  It replaces an existing book only after a complete write and sync. Leave enough free space
+  for the new copy. A computer that deletes the original first or makes edits in place can
+  still cause data loss.
 
 The scripts also run without the plugin, from KOReader's terminal or SSH:
 
@@ -200,9 +208,10 @@ successfully, so a bad update can be undone by renaming `usbmtp.koplugin.old` ba
   - the plug-in prompt;
   - updating over Wi-Fi.
   
-  An automated test suite covers all of it against a simulated Kindle on every change.
-- **USB drive mode** uses 256 MB of the Kindle's storage once it has been set up.
-  Tools → USB file transfer → Connection → **Erase the USB drive** frees it.
+  Automated tests simulate the Kindle and USB operations on each change.
+- **USB drive mode** uses 256 MB of temporary space plus room for new books.
+  Tools → USB file transfer → Connection → **Erase the USB drive** discards a retained image,
+  including any books still awaiting import.
 - **Most of the `koreader` folder is read-only over MTP** (see [Security](#security)).
 
 ### Security
@@ -213,9 +222,10 @@ Kindle gives any computer the same access in its normal USB mode. The difference
 *When plugged into a computer → start automatically*, this happens while KOReader is running. So:
 - Only use **start automatically** with computers you trust. The default does nothing until you
   tap Start.
-- For a computer you don't trust, use **USB drive**. That computer only sees an empty drive and
-  can't touch anything already on the Kindle. `.lua` files and `.sdr` folders it puts on the
-  drive are never copied to the Kindle.
+- **USB drive** limits access to the transfer image. A retained image may contain files
+  from an earlier session, including deleted data from older versions. Only choose
+  **Share again** with a trusted computer. Cancel to keep the image private.
+  The importer skips `.lua` files and `.sdr` folders. Only open books from trusted sources.
 
 The plugin also limits what a computer can do over MTP:
 - **Nothing that runs as root can be changed.** The computer can read, but not add, change,
@@ -224,13 +234,13 @@ The plugin also limits what a computer can do over MTP:
   Inside `koreader`, these folders stay open for your own files: `fonts`, `data/dict`,
   `data/tessdata`, `screenshots`, `clipboard`, `styletweaks` and `news`.
 - **No `.lua` files, `.sdr` folders or hidden files** anywhere, because KOReader runs Lua code it
-  finds in those places.
+  finds in those places. MTP refuses to delete a folder containing protected files.
 - To install KOReader plugins, patches, KUAL extensions or updates, exit KOReader and use the
   Kindle's normal USB mode.
 - **No deleting the whole storage at once.** The bundled uMTP-Responder would otherwise delete
   everything on the Kindle if asked to delete the storage's root.
 
-These limits, plus a crash fix, are in our patch to uMTP-Responder (in
+These limits and transfer fixes are in our patches to uMTP-Responder (in
 `usbmtp.koplugin/mtp/umtprd-source/`). The shipped binary rebuilds byte for byte from upstream
 source plus our patches with `tools/build-umtprd.sh`, so anyone can check it matches.
 
@@ -272,12 +282,12 @@ Kindle model, the plugin version (from **About**), and the two log files.
 | `tools/` | umtprd build script, release script, Linux diagnostics |
 | `tests/` | The test suite |
 
-- **Tests:** `sudo sh tests/run.sh` runs the real scripts and plugin code against a simulated
+- **Tests:** `sudo --preserve-env=KOREADER_BASE sh tests/run.sh` runs the real scripts and plugin code against a simulated
   Kindle in a private mount namespace. `.github/actions-test-deps.sh` installs what the full
-  suite needs (including a koreader-base checkout for the updater tests). GitHub runs it on every
+  suite needs (set KOREADER_BASE to the koreader-base checkout it prints). GitHub runs it on every
   push and pull request.
 - **The umtprd binary** is a reproducible static ARMv7 build of uMTP-Responder v1.10.1 with our
-  two patches (a hang on exit after a failed USB init; the security limits above):
+  three patches for shutdown, file protection and transfer integrity.
   `sh tools/build-umtprd.sh` prints its SHA-256, which must match `umtprd-source/BUILD.txt`.
 - **Releasing:** bump `usbmtp.koplugin/mtp/VERSION` and merge. Then publish a GitHub release with
   the tag `v<VERSION>`. The Release workflow tests, builds and attaches the zip and its checksums.

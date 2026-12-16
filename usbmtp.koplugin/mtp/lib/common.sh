@@ -166,7 +166,7 @@ reload_saved_gms() {
         done
         set +f
     fi
-    log "reloading g_mass_storage $*"
+    log "reloading g_mass_storage with $# saved parameters"
     reload_gms "$@"
 }
 

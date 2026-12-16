@@ -42,7 +42,8 @@ package.preload["ui/widget/textviewer"] = function() return widget("TextViewer")
 package.preload["ui/widget/notification"] = function() return { SOURCE_ALWAYS_SHOW=0x8000,
   notify=function(_, t) notes[#notes+1]=t; note("notify "..t) end } end
 package.preload["ui/event"] = function() return { new=function(_, name) return { name=name } end } end
-package.preload["ffi/posix_h"] = function() require("ffi").cdef("int getpid(void);"); return true end
+package.path = assert(os.getenv("KOREADER_BASE"), "set KOREADER_BASE") .. "/?.lua;" .. package.path
+require("ffi").libc = "gnu"
 package.preload["dispatcher"] = function() return { registerAction=function() end } end
 package.preload["datastorage"] = function() return { getDataDir=function() return "/tmp/kmtp-test/fake/koreader" end } end
 local wifi_off_calls = 0
@@ -80,6 +81,7 @@ local ReaderUI = { instance = nil }
 package.loaded["apps/reader/readerui"] = ReaderUI
 local BOOK = "/tmp/kmtp-test/fake/book.epub"
 local function openBook()
+  if ReaderUI.instance then UIManager:close(ReaderUI.instance) end
   os.execute("echo epubdata > "..BOOK)
   local r
   r = { kind="ReaderUI", document = { file = BOOK }, saveSettings=function() saved = saved+1 end,
@@ -297,6 +299,9 @@ fakeProcStat("S"); CtlM:stop()
 settings.usbmtp_on_plug = "off"; udc("not attached"); local n0 = #shown
 CtlM:onCharging(); runTasks(2); udc("configured"); runTasks(20)
 check(not CtlM.active and #shown == n0, "off: does nothing")
+settings.usbmtp_on_plug = "auto"; udc("not attached"); CtlM:onCharging(); runTasks()
+plugItem.sub_item_table[3].callback(); udc("configured"); runTasks(3)
+check(not CtlM.active, "changing to Do nothing cancels a pending automatic start")
 settings.usbmtp_on_plug = nil; settings.usbmtp_prompt_on_plug = nil
 
 print("== O. new books are listed after Stop")
@@ -320,6 +325,12 @@ os.remove("/mnt/base-us/documents/metadata.calibre"); os.remove("/mnt/base-us/do
 check(io.open("/tmp/kmtp-test/plugin/usbmtp.koplugin/mtp/received.txt") == nil, "the list is deleted once shown (not shown again next time)")
 O.callback(); fakeProcStat("S"); d = top(); UIManager:close(d); d.cancel_callback()
 check(top().text:find("Safe to unplug") and not top().text:find("new file") and top().timeout == 4, "nothing new: plain message that times out")
+
+openBook(); O.callback(); fakeProcStat("S")
+ReaderUI.instance.document.is_edited = true
+os.execute("echo replacement > " .. BOOK .. ".new && mv " .. BOOK .. ".new " .. BOOK)
+CtlM.dialog.cancel_callback()
+check(not ReaderUI.instance and edited_at_close == false, "manual Stop catches a replacement since the last poll")
 
 print("== P. status-bar marker while sharing")
 local footer_items = {}
@@ -446,6 +457,11 @@ local function onDrive(name, content) -- the computer copies a file onto the dri
   writef("/tmp/kmtp-test/fake/src", content)
   assert(sh0(string.format("mcopy -o -i %s@@1M /tmp/kmtp-test/fake/src '::%s'", IMG, name)), "mcopy " .. name)
 end
+local function shareAgain()
+  local prompt = top()
+  check(not CtlM.active and prompt.ok_text == "Share again", "sharing an old image requires explicit approval")
+  UIManager:close(prompt); prompt.ok_callback()
+end
 local function eject() writef(CtlM.lun, "\n") end -- what the kernel does when the computer ejects it
 local function texts() local t = {}; for _, w in ipairs(shown) do t[#t+1] = w.text or "" end; return table.concat(t, " || ") end
 local function buttonTexts(w) local t = {}; for _, r in ipairs(w.buttons or {}) do t[#t+1] = r[1].text end; return table.concat(t, " / ") end
@@ -476,6 +492,7 @@ onDrive("Same.epub", "same bytes"); onDrive("Open.epub", "new")
 local homed0 = homed
 local rO; rO = { kind = "ReaderUI", document = { file = "/mnt/us/documents/Open.epub" }, saveSettings = function() end,
   handleEvent = function() end, onHome = function() homed = homed + 1; UIManager:close(rO); ReaderUI.instance = nil end }
+if ReaderUI.instance then UIManager:close(ReaderUI.instance) end
 ReaderUI.instance = rO; table.insert(shown, 1, rO)
 eject(); runTasks()
 local lunNow = readf("/sys/devices/soc0/ci_hdrc.0/gadget/lun0/file")
@@ -483,14 +500,16 @@ check(not CtlM.active and modules():find("g_mass_storage") and (lunNow == "" or 
       "ejecting on the computer stops it; stock driver back, exporting nothing")
 check(readf(DOCS .. "/Dune.epub") == string.rep("D", 70000) and readf(DOCS .. "/Sub/Two.pdf") == "pdf", "books copied into documents/ (a dropped \"documents\" folder is merged)")
 check(not readf(DOCS .. "/._Dune.epub") and not readf(DOCS .. "/.fseventsd/junk"), "Mac junk not copied")
-check(readf(DOCS .. "/Open.epub") == "new" and homed == homed0 + 1, "the open book is closed before its newer copy replaces it")
+check(readf(DOCS .. "/Open.epub") == "old" and readf(DOCS .. "/Open (2).epub") == "new" and homed == homed0,
+      "a different edition gets its own file and leaves the open book alone")
+check(not Drive.size(IMG), "no data from the previous image can be shared after import")
 local leftovers = io.popen("find " .. DOCS .. " -name '.usbmtp-*'"):read("*a")
 check(leftovers == "", "no temp files left behind")
 check(Drive.pending(IMG) == 0, "drive emptied after a complete import")
 local res = top()
 check(res.kind == "ButtonDialog" and res.text:find("ejected on the computer") and res.text:find("3 new book%(s%)")
       and res.text:find("Plus 1 other file") and res.text:find("1 file%(s%) were already on the Kindle"), "summary: added / other / already there")
-check(buttonTexts(res) == "Open Dune.epub / Open Open.epub / Open Two.pdf / Close", "Open buttons for the new books")
+check(buttonTexts(res) == "Open Dune.epub / Open Open (2).epub / Open Two.pdf / Close", "Open buttons for the new books")
 local o0 = #opened; res.buttons[1][1].callback()
 check(#opened == o0 + 1 and opened[#opened].file == "/mnt/us/documents/Dune.epub", "Open uses the /mnt/us path")
 
@@ -502,6 +521,9 @@ onDrive("Later.epub", "later")
 local ex0 = exited; Device.exit(Device)
 check(exited == ex0 + 1 and not CtlM.active and Drive.pending(IMG) == 1, "exit stops at once; the book waits on the drive")
 menuItem("Start USB file transfer").callback()
+local privacy = top(); UIManager:close(privacy); privacy.cancel_callback()
+check(not CtlM.active and Drive.pending(IMG) == 1, "cancelling re-share keeps private books offline")
+menuItem("Start USB file transfer").callback(); shareAgain()
 eject(); runTasks()
 check(readf(DOCS .. "/Later.epub") == "later" and Drive.pending(IMG) == 0, "and adds it on eject")
 
@@ -516,6 +538,13 @@ rz:onResume(); runTasks()
 check(top().text:find("went to sleep") and top().text:find("1 new book") and readf(DOCS .. "/Night.epub") == "night", "wake: imported and reported")
 check(top().buttons[1][1].text == "Start again", "computer still connected: Start again offered")
 UIManager:close(top())
+
+clearShown(); CtlM:start(); onDrive("Wake.epub", "queued")
+rz:onSuspend(); rz:onResume()
+CtlM:start(); shareAgain(); runTasks()
+check(CtlM.active and Drive.pending(IMG) == 1 and not readf(DOCS .. "/Wake.epub"), "old wake callback leaves the active drive intact")
+eject(); runTasks()
+check(readf(DOCS .. "/Wake.epub") == "queued", "new session imports on its own eject")
 
 print("== Z4. the computer reformatted the drive")
 clearShown(); udc("not attached")
@@ -545,7 +574,7 @@ check(readf(DOCS .. "/Fine.epub") == "f", "the other book is copied")
 check(top().text:find("1 file%(s%) couldn't be copied") and top().text:find("Blocked.epub: a folder of that name is in the way"), "the failure is named, with why")
 check(Drive.pending(IMG) == 1 and Fat0.open(IMG):list()[2], "drive not emptied (nothing lost); only the failed one counts as waiting")
 os.execute("rmdir " .. DOCS .. "/Blocked.epub")
-CtlM:start(); udc("configured"); runTasks(); eject(); runTasks()
+CtlM:start(); shareAgain(); udc("configured"); runTasks(); eject(); runTasks()
 check(readf(DOCS .. "/Blocked.epub") == "b" and top().text:find("1 file%(s%) were already on the Kindle") and Drive.pending(IMG) == 0,
       "next time: the missing one is added, the other recognised as already there, drive emptied")
 
@@ -568,11 +597,11 @@ check(Drive.pending(IMG) == 7 and readf(DOCS .. "/Keep.epub") == "the good copy"
 local w = top()
 check(w.kind == "ButtonDialog" and w.text:find("wasn't ejected") and w.text:find("still on the drive")
       and w.buttons[1][1].text == "Start again", "says why, and offers Start again to eject it properly")
-w.buttons[1][1].callback(); udc("configured"); runTasks()
+w.buttons[1][1].callback(); shareAgain(); udc("configured"); runTasks()
 check(CtlM.active, "started again")
 mountedOnComputer(false); eject(); runTasks()  -- ejected properly this time
 w = top()
-check(readf(DOCS .. "/Fresh.epub") == "fresh" and readf(DOCS .. "/Keep.epub") == "NEWER" and Drive.pending(IMG) == 0, "then everything is added, drive emptied")
+check(readf(DOCS .. "/Fresh.epub") == "fresh" and readf(DOCS .. "/Keep.epub") == "the good copy" and readf(DOCS .. "/Keep (2).epub") == "NEWER" and Drive.pending(IMG) == 0, "then everything is added, drive emptied")
 check(readf(DOCS .. "/Whole.epub") == "whole book" and not readf(DOCS .. "/Empty.epub") and w.text:find("2 empty file%(s%) were skipped"),
       "empty files never imported, never replace a book")
 check(readf(DOCS .. "/" .. long) == "long", "a 245-character name imports (short temp names)")
@@ -582,12 +611,48 @@ check(w.text:find("1 hidden file%(s%) were skipped"), "a hidden file is reported
 -- (On the Kindle's vfat "dune2.epub" and "Dune2.epub" are one file; this tmpfs isn't, so the
 -- file is stored under the drive's spelling and the book is open under the other.)
 writef(DOCS .. "/Dune2.epub", "old")
-local homedK = homed
 local rK; rK = { kind = "ReaderUI", document = { file = "/mnt/us/documents/dune2.epub" }, saveSettings = function() end,
   handleEvent = function() end, onHome = function() homed = homed + 1; UIManager:close(rK); ReaderUI.instance = nil end }
+rO:onHome()
+local homedBeforeK = homed
 ReaderUI.instance = rK; table.insert(shown, 1, rK)
 CtlM:start(); udc("configured"); runTasks(); onDrive("Dune2.epub", "new"); eject(); runTasks()
-check(readf(DOCS .. "/Dune2.epub") == "new" and homed == homedK + 1, "the open book matched case-insensitively (vfat) and closed before replacing")
+check(readf(DOCS .. "/Dune2.epub") == "old" and readf(DOCS .. "/Dune2 (2).epub") == "new" and homed == homedBeforeK,
+      "even with case differences, an open book stays untouched")
+rK:onHome()
+
+print("== Z7b. retries, duplicates, and storage errors")
+clearShown(); CtlM:start()
+onDrive("Retry.epub", "first")
+onDrive("Same.epub", "same bytes")
+local extract = Fat0.open(IMG)
+local methods = getmetatable(extract); extract:close()
+local real_extract = methods.extract
+local writes = 0
+methods.extract = function(self, file, ...)
+  writes = writes + 1
+  return real_extract(self, file, ...)
+end
+CtlM:stop(nil, true)
+local first = Drive.import(IMG, {free_space=function() return 0 end})
+check(first.same == 1 and #first.failed == 1 and writes == 0, "duplicates need no temp write; new files respect free space")
+methods.extract = real_extract
+CtlM:start(); shareAgain()
+local sync = Drive.sync
+Drive.sync = function(path)
+  if path == DOCS then return nil, "directory sync failed" end
+  return sync(path)
+end
+eject(); runTasks()
+check(Drive.pending(IMG) == 1 and readf(DOCS .. "/Retry.epub") == "first", "sync failure retains source for retry")
+Drive.sync = sync
+local retry = Drive.import(IMG)
+check(retry.same == 2 and Drive.pending(IMG) == 0, "retry records both successful imports")
+CtlM:start(); shareAgain(); onDrive("Retry.epub", "other")
+check(Drive.pending(IMG) == 1, "same size correction on the drive is pending")
+eject(); runTasks()
+check(readf(DOCS .. "/Retry (2).epub") == "other" and readf(DOCS .. "/Retry.epub") == "first",
+      "retry keeps the corrected edition as well as the original")
 
 print("== Z8. a drive never supplies KOReader's own files")
 clearShown(); udc("not attached")

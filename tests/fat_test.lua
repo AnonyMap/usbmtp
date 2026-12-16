@@ -108,7 +108,13 @@ for _, mb in ipairs({ 16, 256, 2048 }) do
         check(io.open(W .. "/out") == nil, "and no partial copy is left behind")
         vol:close()
 
-        -- Wiping = formatting again.
+        h = io.open(img, "r+b"); h:seek("set", fat_off + 2 * d.cluster)
+        h:write(string.char(d.cluster % 256, math.floor(d.cluster / 256))); h:close()
+        vol = Fat.open(img)
+        check(not vol:extract(d, W .. "/out") and not io.open(W .. "/out"), "a loop cannot pad a file with repeated data")
+        vol:close()
+
+        -- Reformatting clears the index only.
         check(Fat.format(img), "re-format")
         vol = Fat.open(img)
         local l = vol:list()
@@ -182,7 +188,7 @@ do
     local t0 = os.clock()
     vol = Fat.open(img)
     local ok = pcall(function() return vol:list() end)
-    check(ok and os.clock() - t0 < 5, "a folder chain that loops ends quickly")
+    check(ok and not vol:list() and os.clock() - t0 < 5, "a folder chain that loops is rejected quickly")
     vol:close()
     -- Far more sectors than FAT16 can have: refused.
     h = io.open(img, "r+b"); h:seek("set", 1024 * 1024 + 32); h:write("\0\0\240\0"); h:close() -- 15.7M sectors

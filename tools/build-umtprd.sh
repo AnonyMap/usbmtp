@@ -1,15 +1,16 @@
 #!/bin/sh
 # Rebuild usbmtp.koplugin/mtp/bin/umtprd from source.
 #
-# Needs: git, make, and an ARM cross compiler (Debian/Ubuntu: gcc-arm-linux-gnueabi).
+# Needs: patch, make, and an ARM cross compiler (Debian/Ubuntu: gcc-arm-linux-gnueabi).
 # On Bazzite/Fedora Atomic, run it inside an Ubuntu toolbox/distrobox:
 #   distrobox create -i ubuntu:24.04 -n kbuild && distrobox enter kbuild
-#   sudo apt install -y git make gcc-arm-linux-gnueabi
+#   sudo apt install -y patch make gcc-arm-linux-gnueabi libc6-dev-armel-cross
 #   sh tools/build-umtprd.sh
 set -eu
 
-UPSTREAM="https://github.com/viveris/uMTP-Responder.git"
-COMMIT="85a26f45e1cb41359e634ec3b7fdf4e092d290b9"   # v1.10.1, the version the shipped binary was built from
+# Pinned source shipped with the plugin, also used by tests/run.sh.
+SOURCE="uMTP-Responder-85a26f4.tar.gz"
+SHA="bcc9eb0259cf3bb2a7fa7288016296c649bb6c7d2cf2a49043de6951cbb2f659"
 CC="${CC:-arm-linux-gnueabi-gcc}"
 # umtprd embeds __DATE__/__TIME__; pin them so builds are byte-for-byte reproducible.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1793577600}"  # 2026-11-01 00:00 UTC
@@ -23,15 +24,15 @@ trap 'rm -rf "${WORK}"' EXIT
 
 command -v "${CC}" >/dev/null || { echo "missing cross compiler: ${CC}"; exit 1; }
 
-git clone -q "${UPSTREAM}" "${WORK}/umtp"
-git -C "${WORK}/umtp" checkout -q "${COMMIT}"
+(cd "${SRCDIR}" && echo "${SHA}  ${SOURCE}" | sha256sum -c -)
+mkdir "${WORK}/umtp"
+tar -xzf "${SRCDIR}/${SOURCE}" --strip-components=1 -C "${WORK}/umtp"
 for p in "${SRCDIR}"/*.patch; do
     [ -e "${p}" ] || continue
     echo "applying $(basename "${p}")"
     (cd "${WORK}/umtp" && patch -p1 <"${p}")
 done
 
-git -C "${WORK}/umtp" rev-parse HEAD | grep -qx "${COMMIT}" || { echo "upstream checkout isn't ${COMMIT}"; exit 1; }
 make -C "${WORK}/umtp" CC="${CC}" \
     CFLAGS="-I./inc -Wall -O2 -march=armv7-a -mtune=cortex-a9" \
     LDFLAGS="-static -s -lpthread -lrt" -j"$(nproc 2>/dev/null || echo 2)"

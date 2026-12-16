@@ -11,6 +11,18 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <signal.h>
+#include <pthread.h>
+#include <errno.h>
+
+/* Swap only the responder's write calls, leaving the test filesystem intact. */
+static int disk_full, short_write;
+ssize_t __real_write(int, const void *, size_t);
+ssize_t __wrap_write(int fd, const void *buf, size_t len)
+{
+	if (disk_full) { errno = ENOSPC; return -1; }
+	if (short_write && len > 1) len /= 2;
+	return __real_write(fd, buf, len);
+}
 
 #include "mtp.h"
 #include "mtp_cfg.h"
@@ -126,6 +138,10 @@ static int command_then_data(mtp_ctx *ctx, uint16_t op, int np, uint32_t p1, uin
 	put32(cmdbuf + 8, tx);
 	put32(cmdbuf + 12, p1);
 	put32(cmdbuf + 16, p2);
+	if (op == MTP_OPERATION_SEND_PARTIAL_OBJECT) {
+		put32(cmdbuf + 20, 0);
+		put32(cmdbuf + 24, n);
+	}
 	process_in_packet(ctx, (MTP_PACKET_HEADER *)cmdbuf, len);
 	put32(b, 12 + n);
 	put16(b + 4, 2);
@@ -133,7 +149,17 @@ static int command_then_data(mtp_ctx *ctx, uint16_t op, int np, uint32_t p1, uin
 	put32(b + 8, tx);
 	memcpy(b + 12, data, n);
 	memset(last_resp, 0, sizeof(last_resp));
-	process_in_packet(ctx, (MTP_PACKET_HEADER *)b, 12 + n);
+	int first = 12 + n;
+	if (first > ctx->usb_rd_buffer_max_size) {
+		first = ctx->usb_rd_buffer_max_size;
+		for (int i = first; i < 12 + n; i += first) {
+			int chunk = 12 + n - i < first ? 12 + n - i : first;
+			memcpy(inq[inq_n], b + i, chunk);
+			inq_len[inq_n++] = chunk;
+		}
+	}
+	process_in_packet(ctx, (MTP_PACKET_HEADER *)b, first);
+	inq_n = inq_pos = 0;
 	tx++;
 	return get16(last_resp + 6);
 }
@@ -199,7 +225,7 @@ static int exists(const char *rel)
 
 int main(int argc, char **argv)
 {
-	char conf[1024], cmd[2200];
+	char conf[1024], cmd[2800];
 	FILE *f;
 	mtp_ctx *ctx;
 	uint32_t docs, kor, fonts, h;
@@ -261,6 +287,91 @@ int main(int argc, char **argv)
 	h = handle_of(ctx, docs, "Dune (1965).epub");
 	check(h && command(ctx, MTP_OPERATION_DELETE_OBJECT, 1, h, 0, 0) == MTP_RESPONSE_OK && !exists("documents/Dune (1965).epub"),
 	      "and deleted");
+
+	/* No upload may truncate an existing book until all bytes are safe. */
+	mkfile("documents/Keep.epub", "old");
+	r = send_info(ctx, docs, "Keep.epub", 0, 8);
+	check(r == MTP_RESPONSE_OK && !strcmp(content("documents/Keep.epub"), "old"), "metadata leaves the old book intact");
+	disk_full = 1;
+	r = send_data(ctx, "new-data");
+	disk_full = 0;
+	check(r == MTP_RESPONSE_STORAGE_FULL && !strcmp(content("documents/Keep.epub"), "old"), "full disk preserves the original");
+	r = send_info(ctx, docs, "Keep.epub", 0, 100);
+	check(r == MTP_RESPONSE_OK && send_data(ctx, "begin") == MTP_RESPONSE_INCOMPLETE_TRANSFER &&
+	      !strcmp(content("documents/Keep.epub"), "old"), "short transfer is refused");
+	r = send_info(ctx, docs, "Keep.epub", 0, 8);
+	ctx->cancel_req = 1;
+	send_data(ctx, "new-data");
+	check(r == MTP_RESPONSE_OK && !strcmp(content("documents/Keep.epub"), "old"), "cancel keeps the original");
+	r = send_info(ctx, docs, "Keep.epub", 0, 8);
+	short_write = 1;
+	check(r == MTP_RESPONSE_OK && send_data(ctx, "new-data") == MTP_RESPONSE_OK &&
+	      !strcmp(content("documents/Keep.epub"), "new-data"), "short writes are retried until complete");
+	short_write = 0;
+	h = new_handle;
+	check(command_then_data(ctx, MTP_OPERATION_SEND_PARTIAL_OBJECT, 4, h, 4, (unsigned char *)"edit", 4) == MTP_RESPONSE_OK &&
+	      !strcmp(content("documents/Keep.epub"), "new-edit"), "partial edit preserves surrounding data");
+	char large[24588], back[sizeof(large)];
+	for (int i = 0; i < sizeof(large); i++) large[i] = 'A' + i % 26;
+	r = send_info(ctx, docs, "Large.epub", 0, sizeof(large));
+	check(r == MTP_RESPONSE_OK && command_then_data(ctx, MTP_OPERATION_SEND_OBJECT, 0, 0, 0,
+	      (unsigned char *)large, sizeof(large)) == MTP_RESPONSE_OK, "multi-buffer upload completes");
+	char largepath[1024];
+	snprintf(largepath, sizeof(largepath), "%s/documents/Large.epub", root);
+	f = fopen(largepath, "rb");
+	check(f && fread(back, 1, sizeof(back), f) == sizeof(back) && !memcmp(large, back, sizeof(back)) &&
+	      fgetc(f) == EOF, "multi-buffer upload matches the source byte for byte");
+	if (f) fclose(f);
+
+	r = send_info(ctx, docs, "Temporary", 1, 0);
+	uint32_t removed = new_handle;
+	check(r == MTP_RESPONSE_OK && command(ctx, MTP_OPERATION_DELETE_OBJECT, 1, removed, 0, 0) == MTP_RESPONSE_OK,
+	      "a plain folder can be deleted");
+	r = send_info(ctx, docs, "First.epub", 0, 5);
+	check(r == MTP_RESPONSE_OK && send_data(ctx, "first") == MTP_RESPONSE_OK, "first upload succeeds");
+	r = send_info(ctx, removed, "Next.epub", 0, 6);
+	check(r != MTP_RESPONSE_OK && send_data(ctx, "second") != MTP_RESPONSE_OK &&
+	      !strcmp(content("documents/First.epub"), "first"), "missing parent cannot redirect a transfer");
+
+	r = send_info(ctx, docs, "Series", 1, 0);
+	h = new_handle;
+	char sub[1100];
+	snprintf(sub, sizeof(sub), "%s/documents/Series/Dune.sdr", root);
+	mkdir(sub, 0700);
+	mkfile("documents/Series/Dune.sdr/notes.txt", "progress");
+	mkfile("documents/Series/Dune.epub", "book");
+	check(r == MTP_RESPONSE_OK && command(ctx, MTP_OPERATION_DELETE_OBJECT, 1, h, 0, 0) == MTP_RESPONSE_OBJECT_WRITE_PROTECTED &&
+	      exists("documents/Series/Dune.sdr/notes.txt") && exists("documents/Series/Dune.epub"),
+	      "preflight preserves the entire folder when it contains protected data");
+
+	/* GetObjectHandles registers a real inotify watch. Wait for a later
+	 * marker event, so every event for the staging file has been processed. */
+	r = send_info(ctx, docs, "Watched", 1, 0);
+	h = new_handle;
+	check(r == MTP_RESPONSE_OK && command(ctx, MTP_OPERATION_GET_OBJECT_HANDLES, 3, storage, 0, h) == MTP_RESPONSE_OK,
+	      "folder watch installed");
+	r = send_info(ctx, h, "Book.epub", 0, 4);
+	check(r == MTP_RESPONSE_OK && send_data(ctx, "book") == MTP_RESPONSE_OK, "upload into watched folder");
+	mkfile("documents/Watched/after.txt", "marker");
+	int observed = 0, stray = 0;
+	for (int i = 0; i < 200 && !observed; i++) {
+		usleep(10000);
+		pthread_mutex_lock(&ctx->inotify_mutex);
+		observed = find_entry(ctx->fs_db, "after.txt", h, storage) != NULL;
+		for (fs_entry *e = ctx->fs_db->entry_list; e; e = e->next)
+			if (e->parent == h && (!e->name[0] || !strncmp(e->name, ".usbmtp-", 8))) stray = 1;
+		pthread_mutex_unlock(&ctx->inotify_mutex);
+	}
+	check(observed && !stray, "watcher publishes neither staging files nor empty names");
+	r = send_info(ctx, h, "Unused.epub", 0, 5);
+	uint32_t abandoned = new_handle;
+	command(ctx, MTP_OPERATION_GET_STORAGE_IDS, 0, 0, 0, 0);
+	pthread_mutex_lock(&ctx->inotify_mutex);
+	int cleared = !get_entry_by_handle(ctx->fs_db, abandoned);
+	pthread_mutex_unlock(&ctx->inotify_mutex);
+	check(r == MTP_RESPONSE_OK && cleared && !exists("documents/Watched/Unused.epub"), "unused reservation is retired");
+	check(command(ctx, MTP_OPERATION_DELETE_OBJECT, 1, h, 0, 0) == MTP_RESPONSE_OK && !exists("documents/Watched"),
+	      "watched folder can still be deleted in full");
 
 	/* Protected: refused, and nothing changes on disk */
 	r = send_info(ctx, kor, "koreader.sh", 0, 4);

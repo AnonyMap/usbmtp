@@ -25,7 +25,11 @@ case "$me" in
       [ -e "$F/gms_exports_on_load" ] && echo /dev/mmcblk0p4 >"$L"
       if [ -e "$F/gms_eject_fails" ] && [ ! -e "$F/lun_ro" ]; then  # read-only bind over the LUN
         R=/tmp/kmtp-test/harness/realbin/mount
-        $R --bind "$L" "$L" && $R -o remount,ro,bind "$L" && touch "$F/lun_ro"
+        # Rootless mounts on the tmpfs hiding /sys can reject remounts.
+        # Make a read-only source first, then bind that over the fake LUN.
+        cp "$L" "$F/export" && $R --bind "$F/export" "$F/export" &&
+            $R -o remount,ro,bind "$F/export" "$F/export" &&
+            $R --bind "$F/export" "$L" && touch "$F/lun_ro"
       fi
       [ -e "$F/gms_rmmod_fails" ] && touch "$F/fail_rmmod_g_mass_storage"
     fi
@@ -34,7 +38,7 @@ case "$me" in
     [ -e "$F/fail_rmmod_$1" ] && exit 1
     grep -q "^$1 " "$F/proc/modules" || exit 1
     if [ "$1" = g_mass_storage ]; then  # the LUN goes away with the module
-      [ -e "$F/lun_ro" ] && /tmp/kmtp-test/harness/realbin/umount /sys/devices/soc0/ci_hdrc.0/gadget/lun0/file && rm -f "$F/lun_ro"
+      [ -e "$F/lun_ro" ] && /tmp/kmtp-test/harness/realbin/umount /sys/devices/soc0/ci_hdrc.0/gadget/lun0/file && /tmp/kmtp-test/harness/realbin/umount "$F/export" && rm -f "$F/lun_ro"
       : >/sys/devices/soc0/ci_hdrc.0/gadget/lun0/file
     fi
     sed -i "/^$1 /d" "$F/proc/modules" ;;
